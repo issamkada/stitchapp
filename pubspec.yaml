@@ -1,0 +1,31 @@
+name: stitch_production
+description: Stitch Production Scanner — direct Airtable integration
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  provider: ^6.1.2
+  http: ^1.2.1
+  shared_preferences: ^2.3.2
+  uuid: ^4.4.0
+  mobile_scanner: ^5.2.3
+  audioplayers: ^6.1.0
+  permission_handler: ^11.3.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/sounds/success.mp3
+    - assets/sounds/error.mp3
+    - assets/images/logo.png
+    - assets/images/machine.jpeg
