@@ -5,10 +5,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import 'providers/session_provider.dart';
+import 'screens/home_screen.dart';
 import 'screens/login_page.dart';
 import 'services/airtable_service.dart';
 import 'theme/app_theme.dart';
-import 'config/airtable_config.dart';
+import 'config/airtable_config.dart'; // ← new import
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,7 +23,6 @@ void main() async {
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.light,
   ));
-  
   runApp(
     ChangeNotifierProvider(
       create: (_) => SessionProvider(),
@@ -92,10 +92,16 @@ class _StitchProductionAppState extends State<StitchProductionApp> {
           colorScheme:
               (_isDark ? const ColorScheme.dark() : const ColorScheme.light())
                   .copyWith(
-                      primary: AppThemeData.accent,
-                      surface: themeData.surface),
+                      primary: AppThemeData.accent, surface: themeData.surface),
         ),
-        home: LoginPage(onToggleTheme: _toggleTheme),
+        home: Consumer<SessionProvider>(
+          builder: (context, session, _) {
+            if (session.currentEmployee == null) {
+              return LoginPage(onToggleTheme: _toggleTheme);
+            }
+            return HomeScreen(onToggleTheme: _toggleTheme);
+          },
+        ),
       ),
     );
   }

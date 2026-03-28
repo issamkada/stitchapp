@@ -1,6 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'dart:convert';
 import '../models/employee.dart';
 import '../services/airtable_service.dart';
 
@@ -15,11 +13,6 @@ const _kBlue = Color(0xFF3A86FF);
 const _kGold = Color(0xFFFFD60A);
 const _kText = Color(0xFFF0F2F5);
 const _kDim = Color(0xFF8A919E);
-
-// Cache keys and TTL
-const _kCachePrefix = 'history_cache_';
-const _kCacheTsPrefix = 'history_ts_';
-const Duration _kCacheTTL = Duration(hours: 2);
 
 class _EmployeeDayRecord {
   final List<String> recordIds;
@@ -38,21 +31,6 @@ class _EmployeeDayRecord {
   int get year => date?.year ?? 0;
   int get month => date?.month ?? 0;
   int get day => date?.day ?? 0;
-
-  Map<String, dynamic> toJson() => {
-        'recordIds': recordIds,
-        'dateRecordId': dateRecordId,
-        'dateStr': dateStr,
-        'displayName': displayName,
-      };
-
-  factory _EmployeeDayRecord.fromJson(Map<String, dynamic> json) =>
-      _EmployeeDayRecord(
-        recordIds: (json['recordIds'] as List<dynamic>).cast<String>(),
-        dateRecordId: json['dateRecordId'] as String,
-        dateStr: json['dateStr'] as String,
-        displayName: json['displayName'] as String,
-      );
 }
 
 class _DayProductionLogRecord {
@@ -111,39 +89,6 @@ class _DayProductionLogRecord {
     if (limit != null && limit > 0 && actual <= limit) return _kOrange;
     return _kRed;
   }
-
-  Map<String, dynamic> toJson() => {
-        'recordId': recordId,
-        'paquetName': paquetName,
-        'operationName': operationName,
-        'sewingSetName': sewingSetName,
-        'articleName': articleName,
-        'qty': qty,
-        'startTime': startTime?.toIso8601String(),
-        'endTime': endTime?.toIso8601String(),
-        'targetTimeSeconds': targetTimeSeconds,
-        'justSalaryTimeSeconds': justSalaryTimeSeconds,
-        'coutPaquet': coutPaquet,
-      };
-
-  factory _DayProductionLogRecord.fromJson(Map<String, dynamic> json) =>
-      _DayProductionLogRecord(
-        recordId: json['recordId'] as String,
-        paquetName: json['paquetName'] as String,
-        operationName: json['operationName'] as String,
-        sewingSetName: json['sewingSetName'] as String,
-        articleName: json['articleName'] as String,
-        qty: json['qty'] as int,
-        startTime: json['startTime'] != null
-            ? DateTime.parse(json['startTime'] as String)
-            : null,
-        endTime: json['endTime'] != null
-            ? DateTime.parse(json['endTime'] as String)
-            : null,
-        targetTimeSeconds: json['targetTimeSeconds'] as double?,
-        justSalaryTimeSeconds: json['justSalaryTimeSeconds'] as double?,
-        coutPaquet: json['coutPaquet'] as double?,
-      );
 }
 
 class HistoryScreen extends StatefulWidget {
@@ -168,7 +113,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
   List<_EmployeeDayRecord> _allDays = [];
   List<_DayProductionLogRecord> _dayLogs = [];
 
-  bool _loadingFromCache = true;
   bool _loadingDays = false;
   bool _loadingDayLogs = false;
   String? _error;
@@ -202,137 +146,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
   @override
   void initState() {
     super.initState();
-    _loadFromCacheThenRefresh();
+    _loadAllDays();
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // CACHE MANAGEMENT
-  // ══�����═══════════════════════════════════════════════════════════════════════
-
-  Future<void> _loadFromCacheThenRefresh() async {
-    // Try to load from cache first
-    final cached = await _loadDaysFromCache();
-    if (cached) {
-      setState(() => _loadingFromCache = false);
-      // Check if cache is stale and refresh in background
-      final isStale = await _isCacheStale();
-      if (isStale) {
-        _loadAllDays(silent: true);
-      }
-    } else {
-      setState(() => _loadingFromCache = false);
-      _loadAllDays();
-    }
-  }
-
-  Future<bool> _loadDaysFromCache() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final cacheKey = '$_kCachePrefix${widget.employee.recordId}_days';
-      final cached = prefs.getString(cacheKey);
-
-      if (cached == null) return false;
-
-      final List<dynamic> data = jsonDecode(cached);
-      final days = data
-          .map((item) => _EmployeeDayRecord.fromJson(item as Map<String, dynamic>))
-          .toList();
-
-      setState(() {
-        _allDays = days;
-      });
-
-      debugPrint('✓ Loaded ${days.length} days from cache');
-      return true;
-    } catch (e) {
-      debugPrint('Cache load error: $e');
-      return false;
-    }
-  }
-
-  Future<void> _saveDaysToCache(List<_EmployeeDayRecord> days) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final cacheKey = '$_kCachePrefix${widget.employee.recordId}_days';
-      final tsKey = '$_kCacheTsPrefix${widget.employee.recordId}_days';
-
-      final data = days.map((day) => day.toJson()).toList();
-
-      await prefs.setString(cacheKey, jsonEncode(data));
-      await prefs.setString(tsKey, DateTime.now().toIso8601String());
-      debugPrint('✓ Saved ${days.length} days to cache');
-    } catch (e) {
-      debugPrint('Cache save error: $e');
-    }
-  }
-
-  Future<bool> _isCacheStale() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final tsKey = '$_kCacheTsPrefix${widget.employee.recordId}_days';
-      final ts = prefs.getString(tsKey);
-
-      if (ts == null) return true;
-
-      final cached = DateTime.tryParse(ts);
-      if (cached == null) return true;
-
-      return DateTime.now().difference(cached) > _kCacheTTL;
-    } catch (e) {
-      return true;
-    }
-  }
-
-  Future<bool> _loadDayDetailsFromCache(_EmployeeDayRecord day) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final cacheKey =
-          '$_kCachePrefix${widget.employee.recordId}_day_${day.dateStr}';
-      final cached = prefs.getString(cacheKey);
-
-      if (cached == null) return false;
-
-      final List<dynamic> data = jsonDecode(cached);
-      final logs = data
-          .map((item) =>
-              _DayProductionLogRecord.fromJson(item as Map<String, dynamic>))
-          .toList();
-
-      setState(() {
-        _dayLogs = logs;
-      });
-
-      debugPrint('✓ Loaded ${logs.length} logs from cache for ${day.dateStr}');
-      return true;
-    } catch (e) {
-      debugPrint('Day cache load error: $e');
-      return false;
-    }
-  }
-
-  Future<void> _saveDayDetailsToCache(
-      _EmployeeDayRecord day, List<_DayProductionLogRecord> logs) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final cacheKey =
-          '$_kCachePrefix${widget.employee.recordId}_day_${day.dateStr}';
-
-      final data = logs.map((log) => log.toJson()).toList();
-
-      await prefs.setString(cacheKey, jsonEncode(data));
-      debugPrint('✓ Saved ${logs.length} logs to cache for ${day.dateStr}');
-    } catch (e) {
-      debugPrint('Day cache save error: $e');
-    }
-  }
-
-  // ══════════════════════════════════════════════════════════════════════���════
-  // DATA LOADING
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  Future<void> _loadAllDays({bool silent = false}) async {
+  Future<void> _loadAllDays() async {
     setState(() {
-      _loadingDays = !silent;
+      _loadingDays = true;
       _error = null;
     });
     try {
@@ -378,9 +197,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _allDays = days;
         _loadingDays = false;
       });
-
-      // Save to cache
-      await _saveDaysToCache(days);
     } catch (e) {
       setState(() {
         _error = e.toString().replaceAll('Exception: ', '');
@@ -390,12 +206,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   Future<void> _loadDayDetails(_EmployeeDayRecord day) async {
-    // Try cache first
-    final cached = await _loadDayDetailsFromCache(day);
-
     setState(() {
       _selectedDay = day;
-      if (!cached) _dayLogs = [];
+      _dayLogs = [];
       _loadingDayLogs = true;
       _error = null;
     });
@@ -438,9 +251,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _dayLogs = logs;
         _loadingDayLogs = false;
       });
-
-      // Save to cache
-      await _saveDayDetailsToCache(day, logs);
     } catch (e) {
       setState(() {
         _error = e.toString().replaceAll('Exception: ', '');
@@ -538,7 +348,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }
 
     if (_selectedDay != null) {
-      return (_loadingDayLogs && _dayLogs.isEmpty)
+      return _loadingDayLogs
           ? const _LoadingView('Chargement des détails de la journée…')
           : _buildDayDetails();
     }
@@ -551,7 +361,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       return _buildMonthList();
     }
 
-    return (_loadingDays && _allDays.isEmpty) || _loadingFromCache
+    return _loadingDays
         ? const _LoadingView('Chargement de l\'historique…')
         : _buildYearList();
   }
@@ -627,7 +437,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   Widget _buildDayDetails() {
-    if (_dayLogs.isEmpty && !_loadingDayLogs) {
+    if (_dayLogs.isEmpty) {
       return _EmptyView(
         'Aucune production',
         'Aucun production log enregistré pour cette journée.',
@@ -644,61 +454,44 @@ class _HistoryScreenState extends State<HistoryScreen> {
         .toSet()
         .length;
 
-    return RefreshIndicator(
-      color: _kBlue,
-      backgroundColor: _kSurface,
-      onRefresh: () => _loadDayDetails(_selectedDay!),
-      child: Column(
-        children: [
-          if (_loadingDayLogs && _dayLogs.isNotEmpty)
-            Container(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: const SizedBox(
-                height: 2,
-                child: LinearProgressIndicator(
-                  backgroundColor: _kBorder,
-                  valueColor: AlwaysStoppedAnimation<Color>(_kBlue),
+    return Column(
+      children: [
+        Container(
+          margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          decoration: BoxDecoration(
+            color: _kCard,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: _kBorder),
+          ),
+          child: Wrap(
+            alignment: WrapAlignment.spaceAround,
+            spacing: 18,
+            runSpacing: 12,
+            children: [
+              _StatChip(
+                  Icons.inventory_2_rounded, '$totalQty', 'pièces', _kBlue),
+              _StatChip(Icons.check_circle_rounded, '$completed', 'terminés',
+                  _kGreen),
+              _StatChip(Icons.layers_rounded, '$sewingSets', 'sets', _kOrange),
+              if (totalEarnings > 0)
+                _StatChip(
+                  Icons.payments_rounded,
+                  '${totalEarnings.toStringAsFixed(0)} DA',
+                  'gains',
+                  _kGold,
                 ),
-              ),
-            ),
-          Container(
-            margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
-              color: _kCard,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: _kBorder),
-            ),
-            child: Wrap(
-              alignment: WrapAlignment.spaceAround,
-              spacing: 18,
-              runSpacing: 12,
-              children: [
-                _StatChip(
-                    Icons.inventory_2_rounded, '$totalQty', 'pièces', _kBlue),
-                _StatChip(Icons.check_circle_rounded, '$completed', 'terminés',
-                    _kGreen),
-                _StatChip(
-                    Icons.layers_rounded, '$sewingSets', 'sets', _kOrange),
-                if (totalEarnings > 0)
-                  _StatChip(
-                    Icons.payments_rounded,
-                    '${totalEarnings.toStringAsFixed(0)} DA',
-                    'gains',
-                    _kGold,
-                  ),
-              ],
-            ),
+            ],
           ),
-          Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              itemCount: _dayLogs.length,
-              itemBuilder: (_, i) => _DayProductionLogCard(log: _dayLogs[i]),
-            ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            itemCount: _dayLogs.length,
+            itemBuilder: (_, i) => _DayProductionLogCard(log: _dayLogs[i]),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 

@@ -1,196 +1,115 @@
 import '../config/airtable_config.dart';
 
-/// Type of production log event
-enum ProductionLogEventType {
-  /// Initial badge scan / shift start - tracks idle/setup time
-  sewingSetStart,
-
-  /// Paquet production started
-  production,
-
-  /// Pause during production
-  pause,
-
-  /// Stop / break (meal, prayer, etc)
-  stop,
-
-  /// Shift end - marker event
-  sewingSetEnd,
-}
-
-extension ProductionLogEventTypeDisplay on ProductionLogEventType {
-  String get label {
-    switch (this) {
-      case ProductionLogEventType.sewingSetStart:
-        return 'Sewing Set (Start)';
-      case ProductionLogEventType.production:
-        return 'Production';
-      case ProductionLogEventType.pause:
-        return 'Pause';
-      case ProductionLogEventType.stop:
-        return 'Stop';
-      case ProductionLogEventType.sewingSetEnd:
-        return 'Sewing Set (End)';
-    }
-  }
-
-  String get shortLabel {
-    switch (this) {
-      case ProductionLogEventType.sewingSetStart:
-        return 'SS Start';
-      case ProductionLogEventType.production:
-        return 'Prod';
-      case ProductionLogEventType.pause:
-        return 'Pause';
-      case ProductionLogEventType.stop:
-        return 'Stop';
-      case ProductionLogEventType.sewingSetEnd:
-        return 'SS End';
-    }
-  }
-}
-
-/// Production log event that tracks all activity types
-/// 
-/// STRUCTURE:
-/// - Each event has ONLY startTime (required)
-/// - endTime is calculated when next event starts
-/// - When creating next event, calculate duration = nextEvent.startTime - thisEvent.startTime
-/// - This ensures zero gaps: endTime of event N = startTime of event N+1
-class ProductionLogEvent {
+class ProductionLog {
   final String employeeRecordId;
   final String employeeName;
   final String machineRecordId;
   final String employeeDayRecordId;
-  final ProductionLogEventType eventType;
-
-  // Production-specific
-  final String? paquetRecordId;
-  final String? paquetName;
-  final String? operationRecordId;
-  final String? operationName;
-  final int? qtyPaquet;
-  final String? sewingSetRecordId;
-
-  // Metrics (for production events)
+  final String paquetRecordId;
+  final String paquetName;
+  final String operationRecordId;
+  final String operationName;
+  final int qtyPaquet;
+  final DateTime startTime;
+  final DateTime? endTime;
+  final String sewingSetRecordId;
   final double? targetPaquetTimeSeconds;
   final double? justSalaryPaquetTimeSeconds;
   final double? targetTimeCoutPaquet;
+  final String? type;
 
-  // Timing: ONLY startTime is stored in Airtable
-  final DateTime startTime;
-
-  // Reason (for pause/stop)
-  final String? reason;
-
-  // Airtable record ID (set after creation)
   String? airtableRecordId;
 
-  // Calculated endTime (NOT sent to Airtable, used for duration calculation)
-  // This is set when the next event starts
-  DateTime? _calculatedEndTime;
-
-  ProductionLogEvent({
+  ProductionLog({
     required this.employeeRecordId,
     required this.employeeName,
     required this.machineRecordId,
     required this.employeeDayRecordId,
-    required this.eventType,
+    required this.paquetRecordId,
+    required this.paquetName,
+    required this.operationRecordId,
+    required this.operationName,
+    required this.qtyPaquet,
     required this.startTime,
-    this.paquetRecordId,
-    this.paquetName,
-    this.operationRecordId,
-    this.operationName,
-    this.qtyPaquet,
-    this.sewingSetRecordId,
+    required this.sewingSetRecordId,
     this.targetPaquetTimeSeconds,
     this.justSalaryPaquetTimeSeconds,
     this.targetTimeCoutPaquet,
-    this.reason,
+    this.type,
+    this.endTime,
     this.airtableRecordId,
   });
 
-  /// Set the calculated end time (when next event starts)
-  /// Used internally by SessionProvider
-  void setCalculatedEndTime(DateTime endTime) {
-    _calculatedEndTime = endTime;
-  }
+  int get durationSeconds =>
+      endTime != null ? endTime!.difference(startTime).inSeconds : 0;
 
-  /// Get calculated end time (when next event starts)
-  DateTime? get calculatedEndTime => _calculatedEndTime;
-
-  /// Duration in seconds. Uses calculated end time (next event's start).
-  /// Returns 0 if this is the active event (no end calculated yet).
-  int get durationSeconds {
-    if (_calculatedEndTime == null) return 0;
-    return _calculatedEndTime!.difference(startTime).inSeconds;
-  }
-
-  /// Duration label for display (e.g., "2m 30s")
   String get durationLabel {
     final secs = durationSeconds;
-    if (secs == 0) return '--:--';
     final m = secs ~/ 60;
     final s = secs % 60;
     return m > 0 ? '${m}m ${s.toString().padLeft(2, '0')}s' : '${s}s';
   }
 
-  /// Creates Airtable fields for this event
-  /// Includes startTime and optional endTime for closed events.
-  Map<String, dynamic> toAirtableFields() {
+  Map<String, dynamic> toAirtableCreateFields() {
+    return {
+      ...toAirtableCoreCreateFields(),
+      ...toAirtableSupplementalFields(),
+    };
+  }
+
+  Map<String, dynamic> toAirtableCoreCreateFields() {
     final fields = <String, dynamic>{
       AirtableConfig.fldProdStartTime: startTime.toUtc().toIso8601String(),
     };
-
-    if (_calculatedEndTime != null) {
-      fields[AirtableConfig.fldProdEndTime] =
-          _calculatedEndTime!.toUtc().toIso8601String();
+    if (paquetRecordId.isNotEmpty) {
+      fields[AirtableConfig.fldProdPaquet] = [paquetRecordId];
     }
+    if (sewingSetRecordId.isNotEmpty) {
+      fields[AirtableConfig.fldProdSewingSet] = [sewingSetRecordId];
+    }
+    return fields;
+  }
 
-    // Link to employee day
+  Map<String, dynamic> toAirtableCreateFieldsWithName() {
+    return {
+      ...toAirtableCoreCreateFields(),
+      AirtableConfig.fldProdName: defaultName,
+    };
+  }
+
+  Map<String, dynamic> toAirtableSupplementalFields() {
+    final fields = <String, dynamic>{};
     if (employeeDayRecordId.isNotEmpty) {
       fields[AirtableConfig.fldProdEmployeeDay] = [employeeDayRecordId];
     }
-
-    // Machine
+    if (operationRecordId.isNotEmpty) {
+      fields[AirtableConfig.fldProdOperation] = [operationRecordId];
+    }
     if (machineRecordId.isNotEmpty) {
       fields[AirtableConfig.fldProdMachine] = [machineRecordId];
     }
-
-    // Production-specific fields
-    if (eventType == ProductionLogEventType.production) {
-      if (paquetRecordId != null && paquetRecordId!.isNotEmpty) {
-        fields[AirtableConfig.fldProdPaquet] = [paquetRecordId!];
-      }
-      if (operationRecordId != null && operationRecordId!.isNotEmpty) {
-        fields[AirtableConfig.fldProdOperation] = [operationRecordId!];
-      }
-      if (sewingSetRecordId != null && sewingSetRecordId!.isNotEmpty) {
-        fields[AirtableConfig.fldProdSewingSet] = [sewingSetRecordId!];
-      }
-      if (qtyPaquet != null && qtyPaquet! > 0) {
-        fields[AirtableConfig.fldProdQty] = qtyPaquet;
-      }
-      if (targetPaquetTimeSeconds != null && targetPaquetTimeSeconds! > 0) {
-        fields[AirtableConfig.fldProdTargetTime] =
-            _airtableNumber(targetPaquetTimeSeconds!);
-      }
-      if (justSalaryPaquetTimeSeconds != null &&
-          justSalaryPaquetTimeSeconds! > 0) {
-        fields[AirtableConfig.fldProdJustSalary] =
-            _airtableNumber(justSalaryPaquetTimeSeconds!);
-      }
-      if (targetTimeCoutPaquet != null && targetTimeCoutPaquet! > 0) {
-        fields[AirtableConfig.fldProdTargetCout] =
-            _airtableNumber(targetTimeCoutPaquet!);
-      }
+    if (qtyPaquet > 0) {
+      fields[AirtableConfig.fldProdQty] = qtyPaquet;
     }
-
-    // Reason (for pause/stop)
-    if (reason != null && reason!.isNotEmpty) {
-      fields[AirtableConfig.fldProdStopReason] = reason;
+    if (targetPaquetTimeSeconds != null && targetPaquetTimeSeconds! > 0) {
+      fields[AirtableConfig.fldProdTargetTime] =
+          _airtableNumber(targetPaquetTimeSeconds!);
     }
-
+    if (justSalaryPaquetTimeSeconds != null &&
+        justSalaryPaquetTimeSeconds! > 0) {
+      fields[AirtableConfig.fldProdJustSalary] =
+          _airtableNumber(justSalaryPaquetTimeSeconds!);
+    }
+    if (targetTimeCoutPaquet != null && targetTimeCoutPaquet! > 0) {
+      fields[AirtableConfig.fldProdTargetCout] =
+          _airtableNumber(targetTimeCoutPaquet!);
+    }
+    if (defaultName.isNotEmpty) {
+      fields[AirtableConfig.fldProdName] = defaultName;
+    }
+    if (type != null && type!.trim().isNotEmpty) {
+      fields[AirtableConfig.fldProdType] = type!.trim();
+    }
     return fields;
   }
 
@@ -202,58 +121,20 @@ class ProductionLogEvent {
     return double.parse(value.toStringAsFixed(2));
   }
 
-  String get eventName {
+  String get defaultName {
     final day = '${startTime.year.toString().padLeft(4, '0')}-'
         '${startTime.month.toString().padLeft(2, '0')}-'
         '${startTime.day.toString().padLeft(2, '0')}';
     final time = '${startTime.hour.toString().padLeft(2, '0')}:'
         '${startTime.minute.toString().padLeft(2, '0')}';
-
-    switch (eventType) {
-      case ProductionLogEventType.sewingSetStart:
-        return '$day $time · Sewing Set (Start)';
-      case ProductionLogEventType.sewingSetEnd:
-        return '$day $time · Sewing Set (End)';
-      case ProductionLogEventType.production:
-        final paquet = paquetName?.isNotEmpty == true ? paquetName! : 'Paquet';
-        final operation =
-            operationName?.isNotEmpty == true ? operationName! : 'Operation';
-        final qty = qtyPaquet ?? 0;
-        return '$day $time · $paquet · $operation · $qty pcs';
-      case ProductionLogEventType.pause:
-        final r = reason?.isNotEmpty == true ? reason! : 'Pause';
-        return '$day $time · Pause · $r';
-      case ProductionLogEventType.stop:
-        final r = reason?.isNotEmpty == true ? reason! : 'Stop';
-        return '$day $time · Stop · $r';
-    }
+    final paquet = paquetName.isNotEmpty ? paquetName : 'Paquet';
+    final operation = operationName.isNotEmpty ? operationName : 'Operation';
+    return '$day $time · $paquet · $operation · $qtyPaquet pcs';
   }
 
-  @override
-  String toString() =>
-      'ProductionLogEvent(${eventType.label}, start=$startTime, duration=${durationLabel})';
-}
-
-class ProductionLog extends ProductionLogEvent {
-  ProductionLog({
-    required super.employeeRecordId,
-    required super.employeeName,
-    required super.machineRecordId,
-    required super.employeeDayRecordId,
-    required super.startTime,
-    super.paquetRecordId,
-    super.paquetName,
-    super.operationRecordId,
-    super.operationName,
-    super.qtyPaquet,
-    super.sewingSetRecordId,
-    super.targetPaquetTimeSeconds,
-    super.justSalaryPaquetTimeSeconds,
-    super.targetTimeCoutPaquet,
-    super.reason,
-    super.airtableRecordId,
-    ProductionLogEventType eventType = ProductionLogEventType.production,
-  }) : super(eventType: eventType);
-
-  Map<String, dynamic> toAirtableCreateFields() => toAirtableFields();
+  Map<String, dynamic> toAirtableEndFields() {
+    return {
+      AirtableConfig.fldProdEndTime: endTime!.toUtc().toIso8601String(),
+    };
+  }
 }

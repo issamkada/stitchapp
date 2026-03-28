@@ -89,12 +89,9 @@ class CacheService {
   List<Operation> get operations => List.unmodifiable(_operations ?? []);
   List<Article> get articles => List.unmodifiable(_articles ?? []);
 
-  String _normalizeBarcode(String value) =>
-      value.replaceAll(RegExp(r'\s+'), '').trim();
-
   /// Instant O(1) barcode lookup. Returns null if not cached.
   Paquet? getPaquetByBarcode(String barcode) =>
-      _paquetsByBarcode[_normalizeBarcode(barcode)];
+      _paquetsByBarcode[barcode.trim()];
 
   // ── LOAD FROM DISK ─────────────────────────────────────────────────────────
 
@@ -137,8 +134,7 @@ class CacheService {
         _paquetsByBarcode.clear();
         for (final e in list) {
           final p = _paquetFromJson(e as Map<String, dynamic>);
-          final normalized = _normalizeBarcode(p.barcodeId);
-          if (normalized.isNotEmpty) _paquetsByBarcode[normalized] = p;
+          if (p.barcodeId.isNotEmpty) _paquetsByBarcode[p.barcodeId] = p;
         }
         debugPrint('Cache: ${_paquetsByBarcode.length} paquets loaded');
       } catch (e) {
@@ -170,8 +166,7 @@ class CacheService {
   Future<void> savePaquets(List<Paquet> paquets) async {
     _paquetsByBarcode.clear();
     for (final p in paquets) {
-      final normalized = _normalizeBarcode(p.barcodeId);
-      if (normalized.isNotEmpty) _paquetsByBarcode[normalized] = p;
+      if (p.barcodeId.isNotEmpty) _paquetsByBarcode[p.barcodeId] = p;
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
@@ -183,8 +178,7 @@ class CacheService {
   /// Adds or updates a single paquet in memory only (no disk write).
   /// Used when a barcode scan returns a paquet not in the pre-cache.
   void upsertPaquet(Paquet p) {
-    final normalized = _normalizeBarcode(p.barcodeId);
-    if (normalized.isNotEmpty) _paquetsByBarcode[normalized] = p;
+    if (p.barcodeId.isNotEmpty) _paquetsByBarcode[p.barcodeId] = p;
   }
 
   // ── STALENESS ─────────────────────────────────────────────────────────────

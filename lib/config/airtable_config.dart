@@ -68,6 +68,7 @@ class AirtableConfig {
   static const _kFldProdJustSalary = 'at_fld_prod_just_salary';
   static const _kFldProdTargetCout = 'at_fld_prod_target_cout';
   static const _kFldProdStopReason = 'at_fld_prod_stop_reason';
+  static const _kFldProdType = 'at_fld_prod_type';
 
   // ── Employee Day fields ──
   static const _kFldEdEmployee = 'at_fld_ed_employee';
@@ -122,7 +123,7 @@ class AirtableConfig {
     _kFldEmpDept: 'Département',
     _kFldEmpPassword: 'Password',
     _kFldEmpSalaryDay: 'Salary Day',
-    _kFldEmpBarcode: 'Barecode',
+    _kFldEmpBarcode: 'Barecod',
 
     // Machine
     _kFldMachName: 'Name',
@@ -162,6 +163,7 @@ class AirtableConfig {
     _kFldProdJustSalary: 'Just Salary Paquet Time',
     _kFldProdTargetCout: 'Target Time Cout Paquet',
     _kFldProdStopReason: 'Stop Reason',
+    _kFldProdType: 'Type',
 
     // Employee Day
     _kFldEdEmployee: 'Employee',
@@ -302,6 +304,7 @@ class AirtableConfig {
   static String get fldProdJustSalary => _get(_kFldProdJustSalary);
   static String get fldProdTargetCout => _get(_kFldProdTargetCout);
   static String get fldProdStopReason => _get(_kFldProdStopReason);
+  static String get fldProdType => _get(_kFldProdType);
 
   // ── Employee Day columns ──
   static String get fldEdEmployee => _get(_kFldEdEmployee);
@@ -390,6 +393,7 @@ class AirtableConfig {
   static String get keyFldProdJustSalary => _kFldProdJustSalary;
   static String get keyFldProdTargetCout => _kFldProdTargetCout;
   static String get keyFldProdStopReason => _kFldProdStopReason;
+  static String get keyFldProdType => _kFldProdType;
   static String get keyFldEdEmployee => _kFldEdEmployee;
   static String get keyFldEdDate => _kFldEdDate;
   static String get keyFldEdName => _kFldEdName;

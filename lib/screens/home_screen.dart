@@ -7,6 +7,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../config/airtable_config.dart';
 import '../models/article.dart';
 import '../models/employee.dart';
 import '../models/operation.dart';
@@ -176,7 +177,6 @@ class _HomeScreenState extends State<HomeScreen>
   Timer? _clockTimer;
   Timer? _cacheRefreshTimer;
   DateTime? _lastHardwareKeyAt;
-  bool _sessionSetupPromptOpen = false;
 
   // ── Batch history & earnings ─────────────────────────────────────────────
   final List<_CompletedBatch> _completedBatches = [];
@@ -207,7 +207,7 @@ class _HomeScreenState extends State<HomeScreen>
 
     _cameraCtrl = MobileScannerController(
       facing: CameraFacing.back,
-      detectionSpeed: DetectionSpeed.normal,
+      detectionSpeed: DetectionSpeed.unrestricted,
       autoStart: true,
     );
     WidgetsBinding.instance.addObserver(this);
@@ -259,9 +259,6 @@ class _HomeScreenState extends State<HomeScreen>
     _warmCache();
     _requestCameraPermission();
     _reclaimFocus();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _ensureSessionSetup();
-    });
 
     // Background cache refresh every 4 hours
     _cacheRefreshTimer =
@@ -323,72 +320,6 @@ class _HomeScreenState extends State<HomeScreen>
       FocusScope.of(context).requestFocus(_barcodeFocus);
       SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
     });
-  }
-
-  Future<bool> _ensureSessionSetup() async {
-    if (_sessionSetupPromptOpen || !mounted) return false;
-
-    final session = context.read<SessionProvider>();
-    final employee = session.currentEmployee;
-    if (employee == null) return false;
-
-    final hasCompleteSession = session.currentEmployeeDay != null &&
-        session.sessionOperation != null &&
-        session.sessionArticle != null &&
-        session.currentSewingSet != null;
-    if (hasCompleteSession) return true;
-
-    _sessionSetupPromptOpen = true;
-    try {
-      session.setProcessing('Préparation de la session...');
-      final employeeDay =
-          session.currentEmployeeDay ?? await _airtable.findOrCreateEmployeeDay(employee.recordId);
-      if (!mounted) return false;
-      if (employeeDay == null) {
-        session.setError('Journée employé introuvable');
-        return false;
-      }
-      if (session.currentEmployeeDay == null) {
-        session.setCurrentEmployeeDay(employeeDay);
-      }
-
-      session.setProcessing('Choisissez un article...');
-      FocusScope.of(context).unfocus();
-      await Future.delayed(const Duration(milliseconds: 150));
-      if (!mounted) return false;
-
-      final result = await _showArticleOperationPicker();
-      if (result == null) {
-        session.setStatus(ScanStatus.idle, 'Session incomplète');
-        _reclaimFocus();
-        return false;
-      }
-
-      session.setProcessing('Création Sewing Set...');
-      final sewingSet = await _airtable.createSewingSet(
-        machineRecordId: session.machineRecordId,
-        articleRecordId: result.$1.recordId,
-        operationRecordId: result.$2.recordId,
-        employeeDayRecordId: employeeDay.recordId,
-        employeeRecordId: employee.recordId,
-        dateRecordId: employeeDay.dateRecordId,
-        startTime: DateTime.now(),
-      );
-
-      session.setSessionArticleAndOperation(result.$1, result.$2);
-      session.setCurrentSewingSet(sewingSet);
-      session.setSuccess('Session démarrée ✓');
-      return true;
-    } catch (e) {
-      if (mounted) {
-        await _showErrorDialog('Erreur Session', e.toString());
-      }
-      context.read<SessionProvider>().setError('Configuration session échouée');
-      return false;
-    } finally {
-      _sessionSetupPromptOpen = false;
-      _reclaimFocus();
-    }
   }
 
   /// Handles characters coming from a USB/Bluetooth hardware barcode scanner.
@@ -531,7 +462,7 @@ class _HomeScreenState extends State<HomeScreen>
         if (emp == null) {
           await _playSound(false);
           HapticFeedback.heavyImpact();
-          session.setError('Employé introuvable');
+          session.setError(_employeeNotFoundMessage(barcode));
           _reclaimFocus();
           return;
         }
@@ -650,39 +581,11 @@ class _HomeScreenState extends State<HomeScreen>
         await _endPacket(autoTriggered: true);
       }
 
-      final currentOperation = session.sessionOperation;
-      final currentEmployee = session.currentEmployee;
-      final currentEmployeeDay = session.currentEmployeeDay;
-      if (currentOperation == null ||
-          currentEmployee == null ||
-          currentEmployeeDay == null) {
-        final ready = await _ensureSessionSetup();
-        if (!ready) {
-          await _playSound(false);
-          HapticFeedback.heavyImpact();
-          session.setError('Session incomplète');
-          _reclaimFocus();
-          return;
-        }
-      }
-
-      final resolvedOperation = session.sessionOperation;
-      final resolvedEmployee = session.currentEmployee;
-      final resolvedEmployeeDay = session.currentEmployeeDay;
-      if (resolvedOperation == null ||
-          resolvedEmployee == null ||
-          resolvedEmployeeDay == null) {
-        await _playSound(false);
-        HapticFeedback.heavyImpact();
-        session.setError('Session incomplète');
-        _reclaimFocus();
-        return;
-      }
-
-      if (!resolvedOperation.isProductionReady) {
+      final currentOperation = session.sessionOperation!;
+      if (!currentOperation.isProductionReady) {
         await _playSound(false);
         session.setError('Opération invalide · Temps/Prix manquant');
-        await _showInvalidOperationDialog(resolvedOperation);
+        await _showInvalidOperationDialog(currentOperation);
         _reclaimFocus();
         return;
       }
@@ -691,36 +594,40 @@ class _HomeScreenState extends State<HomeScreen>
       await _playSound(true);
       HapticFeedback.mediumImpact();
 
-      final targetPaquetTimeSeconds =
-          _targetSecondsForQty(resolvedOperation, paquet.feuilles);
-      final justSalaryPaquetTimeSeconds =
-          _justSalarySecondsForQty(resolvedOperation, paquet.feuilles);
-      final targetTimeCoutPaquet = paquet.feuilles > 0
-          ? paquet.feuilles * resolvedOperation.priceOperation
-          : 0.0;
+      if (session.packetEntries.isEmpty) {
+        await _closeSewingSetProductionLogIfNeeded(endTime: DateTime.now());
+      }
 
-      final entryIndex = session.addPacketScan(
-        paquet,
-        resolvedOperation,
-        targetPaquetTimeSeconds:
-            targetPaquetTimeSeconds > 0 ? targetPaquetTimeSeconds : null,
-        justSalaryPaquetTimeSeconds:
-            justSalaryPaquetTimeSeconds > 0 ? justSalaryPaquetTimeSeconds : null,
-        targetTimeCoutPaquet:
-            targetTimeCoutPaquet > 0 ? targetTimeCoutPaquet : null,
-      );
+      final entryIndex = session.addPacketScan(paquet, currentOperation);
 
       try {
         final entry = session.packetEntries[entryIndex];
+        final targetPaquetTimeSeconds =
+            _targetSecondsForQty(currentOperation, paquet.feuilles);
+        final justSalaryPaquetTimeSeconds =
+            _justSalarySecondsForQty(currentOperation, paquet.feuilles);
+        final targetTimeCoutPaquet = paquet.feuilles > 0
+            ? paquet.feuilles * currentOperation.priceOperation
+            : 0.0;
+        session.setProductionLogMetrics(
+          entryIndex,
+          targetPaquetTimeSeconds:
+              targetPaquetTimeSeconds > 0 ? targetPaquetTimeSeconds : null,
+          justSalaryPaquetTimeSeconds: justSalaryPaquetTimeSeconds > 0
+              ? justSalaryPaquetTimeSeconds
+              : null,
+          targetTimeCoutPaquet:
+              targetTimeCoutPaquet > 0 ? targetTimeCoutPaquet : null,
+        );
         final log = ProductionLog(
-          employeeRecordId: resolvedEmployee.recordId,
-          employeeName: resolvedEmployee.name,
+          employeeRecordId: session.currentEmployee!.recordId,
+          employeeName: session.currentEmployee!.name,
           machineRecordId: session.machineRecordId,
-          employeeDayRecordId: resolvedEmployeeDay.recordId,
+          employeeDayRecordId: session.currentEmployeeDay?.recordId ?? '',
           paquetRecordId: paquet.recordId,
           paquetName: paquet.displayName,
-          operationRecordId: resolvedOperation.recordId,
-          operationName: resolvedOperation.displayName,
+          operationRecordId: currentOperation.recordId,
+          operationName: currentOperation.displayName,
           qtyPaquet: paquet.feuilles,
           startTime: entry.startTime,
           sewingSetRecordId: session.currentSewingSet?.recordId ?? '',
@@ -731,9 +638,21 @@ class _HomeScreenState extends State<HomeScreen>
               : null,
           targetTimeCoutPaquet:
               targetTimeCoutPaquet > 0 ? targetTimeCoutPaquet : null,
+          type: 'Production',
         );
         final logId = await _airtable.createProductionLog(log);
         session.setProductionLogId(entryIndex, logId);
+        try {
+          final metrics = await _airtable.fetchProductionLogMetrics(logId);
+          session.setProductionLogMetrics(
+            entryIndex,
+            targetPaquetTimeSeconds: metrics.targetPaquetTimeSeconds,
+            justSalaryPaquetTimeSeconds: metrics.justSalaryPaquetTimeSeconds,
+            targetTimeCoutPaquet: metrics.targetTimeCoutPaquet,
+          );
+        } catch (e) {
+          debugPrint('ProductionLog metrics fetch failed for $logId: $e');
+        }
       } catch (e) {
         debugPrint('ProductionLog create error: $e');
         if (mounted) {
@@ -742,9 +661,30 @@ class _HomeScreenState extends State<HomeScreen>
       }
     } catch (e) {
       await _playSound(false);
-      session.setError('Erreur: ${e.toString().replaceAll('Exception: ', '')}');
+      session.setError(_friendlyScanError(e));
     }
     _reclaimFocus();
+  }
+
+  String _friendlyScanError(Object error) {
+    final text = error.toString().replaceAll('Exception: ', '');
+    if (text.contains('SocketException') ||
+        text.contains('Failed host lookup') ||
+        text.contains('ClientException')) {
+      return 'Pas de connexion internet ou Airtable indisponible';
+    }
+    return 'Erreur: $text';
+  }
+
+  String _employeeNotFoundMessage(String barcode) {
+    final value = barcode.trim();
+    final field = AirtableConfig.fldEmpBarcode;
+    final table = AirtableConfig.employeesTable;
+    final base = AirtableConfig.baseId;
+    if (value.isEmpty) {
+      return 'Employé introuvable · base: $base · table: $table · champ: $field';
+    }
+    return 'Employé introuvable · badge: $value · base: $base · table: $table · champ: $field';
   }
 
   Future<void> _openHistoryForEmployee(Employee employee) async {
@@ -1274,6 +1214,7 @@ class _HomeScreenState extends State<HomeScreen>
   Future<bool> _resumePause({bool showFeedback = true}) async {
     final session = context.read<SessionProvider>();
     final pauseId = session.activePauseRecordId;
+    final pauseLogId = session.activePauseProductionLogId;
     if (!session.isPaused || pauseId == null || pauseId.isEmpty) {
       return true;
     }
@@ -1288,6 +1229,15 @@ class _HomeScreenState extends State<HomeScreen>
       } else {
         await _airtable.updatePauseEndTime(
             recordId: pauseId, endPause: endedAt);
+      }
+      if (pauseLogId != null && pauseLogId.isNotEmpty) {
+        await _airtable.updateProductionLogEndTime(
+          recordId: pauseLogId,
+          endTime: endedAt,
+          durationSeconds: endedAt
+              .difference(session.activePauseStartTime ?? endedAt)
+              .inSeconds,
+        );
       }
       session.endPause(endedAt: endedAt);
       session.setSuccess('Production reprise');
@@ -1307,6 +1257,34 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  Future<List<String>> _awaitActiveProductionLogIds(
+    SessionProvider session, {
+    int attempts = 8,
+    Duration delay = const Duration(milliseconds: 250),
+  }) async {
+    for (var attempt = 0; attempt < attempts; attempt++) {
+      final activeEntries = List<PacketEntry>.from(session.activeBatchEntries);
+      final activeLogIds = activeEntries
+          .map((entry) => entry.productionLogRecordId)
+          .whereType<String>()
+          .where((id) => id.isNotEmpty)
+          .toList(growable: false);
+
+      if (activeEntries.isNotEmpty &&
+          activeLogIds.length == activeEntries.length) {
+        return activeLogIds;
+      }
+
+      await Future.delayed(delay);
+    }
+
+    return session.activeBatchEntries
+        .map((entry) => entry.productionLogRecordId)
+        .whereType<String>()
+        .where((id) => id.isNotEmpty)
+        .toList(growable: false);
+  }
+
   Future<void> _togglePause() async {
     final session = context.read<SessionProvider>();
     if (!session.hasActivePacket) return;
@@ -1317,11 +1295,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     session.setProcessing('Vérification du Production Log...');
-    final activeLogIds = session.activeBatchEntries
-        .map((entry) => entry.productionLogRecordId)
-        .whereType<String>()
-        .where((id) => id.isNotEmpty)
-        .toList(growable: false);
+    final activeLogIds = await _awaitActiveProductionLogIds(session);
 
     if (activeLogIds.isEmpty) {
       session.setError('Pause impossible · Production Log manquant');
@@ -1342,6 +1316,10 @@ class _HomeScreenState extends State<HomeScreen>
     session.setProcessing('Création de la pause...');
 
     try {
+      final pauseLogId = await _createStatusProductionLog(
+        type: _pauseProductionLogType(reason),
+        startedAt: startedAt,
+      );
       final pauseId = await _airtable.createPause(
         productionLogRecordIds: activeLogIds,
         startPause: startedAt,
@@ -1351,6 +1329,7 @@ class _HomeScreenState extends State<HomeScreen>
         pauseRecordId: pauseId,
         reason: reason,
         startedAt: startedAt,
+        productionLogRecordId: pauseLogId,
       );
       _showToast('Pause · $reason', _kOrange);
     } catch (e) {
@@ -1479,11 +1458,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     session.setProcessing('Vérification du Production Log...');
-    final activeLogIds = session.activeBatchEntries
-        .map((entry) => entry.productionLogRecordId)
-        .whereType<String>()
-        .where((id) => id.isNotEmpty)
-        .toList(growable: false);
+    final activeLogIds = await _awaitActiveProductionLogIds(session);
 
     if (activeLogIds.isEmpty) {
       session.setError('Stop impossible · Production Log manquant');
@@ -1509,16 +1484,21 @@ class _HomeScreenState extends State<HomeScreen>
         );
       }
 
-      final stopId = await _airtable.createStop(
+      final stopLogId = await _createStatusProductionLog(
+        type: 'Stop',
+        startedAt: startedAt,
+      );
+      final pauseId = await _airtable.createStop(
         productionLogRecordIds: activeLogIds,
         startStop: startedAt,
         reason: reason,
       );
       session.startPause(
-        pauseRecordId: stopId,
+        pauseRecordId: pauseId,
         reason: reason,
         startedAt: startedAt,
         isStop: true,
+        productionLogRecordId: stopLogId,
       );
       _showToast('Stop · $reason', _kRed);
     } catch (e) {
@@ -1549,6 +1529,7 @@ class _HomeScreenState extends State<HomeScreen>
 
     bool anyFailed = false;
     int totalQty = 0;
+
     for (final entry in activeEntries) {
       totalQty += entry.qty;
       final logId = entry.productionLogRecordId;
@@ -1717,6 +1698,8 @@ class _HomeScreenState extends State<HomeScreen>
       await _endPacket(autoTriggered: true);
     }
 
+    await _closeSewingSetProductionLogIfNeeded(endTime: DateTime.now());
+
     final sewingSetId = session.currentSewingSet?.recordId ?? '';
     if (sewingSetId.isNotEmpty) {
       try {
@@ -1844,6 +1827,56 @@ class _HomeScreenState extends State<HomeScreen>
   double _justSalarySecondsForQty(Operation? op, int qty) {
     final perPiece = _justSalarySecondsPerPiece(op);
     return perPiece > 0 && qty > 0 ? perPiece * qty : 0;
+  }
+
+  String _pauseProductionLogType(String reason) {
+    return reason.trim().toLowerCase() == 'repos' ? 'Repos' : 'Pause';
+  }
+
+  Future<String> _createStatusProductionLog({
+    required String type,
+    required DateTime startedAt,
+  }) async {
+    final session = context.read<SessionProvider>();
+    final employee = session.currentEmployee;
+    final operation = session.sessionOperation;
+    if (employee == null || operation == null) {
+      throw Exception('Session incomplète pour Production Log $type');
+    }
+
+    return _airtable.createProductionLog(
+      ProductionLog(
+        employeeRecordId: employee.recordId,
+        employeeName: employee.name,
+        machineRecordId: session.machineRecordId,
+        employeeDayRecordId: session.currentEmployeeDay?.recordId ?? '',
+        paquetRecordId: '',
+        paquetName: '',
+        operationRecordId: operation.recordId,
+        operationName: operation.displayName,
+        qtyPaquet: 0,
+        startTime: startedAt,
+        sewingSetRecordId: session.currentSewingSet?.recordId ?? '',
+        type: type,
+      ),
+    );
+  }
+
+  Future<void> _closeSewingSetProductionLogIfNeeded({
+    required DateTime endTime,
+  }) async {
+    final session = context.read<SessionProvider>();
+    final logId = session.sewingSetProductionLogId;
+    final startedAt = session.sewingSetProductionLogStartTime;
+    if (logId == null || logId.isEmpty) return;
+
+    await _airtable.updateProductionLogEndTime(
+      recordId: logId,
+      endTime: endTime,
+      durationSeconds:
+          startedAt == null ? 0 : endTime.difference(startedAt).inSeconds,
+    );
+    session.clearSewingSetProductionLog();
   }
 
   Future<void> _showInvalidOperationDialog(Operation operation) async {
