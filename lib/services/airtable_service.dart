@@ -1529,6 +1529,8 @@ class AirtableService {
       'qty': qty,
       'startTime': fields[AirtableConfig.fldProdStartTime] as String?,
       'endTime': fields[AirtableConfig.fldProdEndTime] as String?,
+      'type': firstStr(fields[AirtableConfig.fldProdType]),
+      'stopReason': firstStr(fields[AirtableConfig.fldProdStopReason]),
       'targetTime':
           _parseDurationField(fields[AirtableConfig.fldProdTargetTime]),
       'justSalaryTime':

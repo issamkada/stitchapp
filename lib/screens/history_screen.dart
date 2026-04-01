@@ -39,6 +39,8 @@ class _DayProductionLogRecord {
   final String operationName;
   final String sewingSetName;
   final String articleName;
+  final String type;
+  final String stopReason;
   final int qty;
   final DateTime? startTime;
   final DateTime? endTime;
@@ -52,6 +54,8 @@ class _DayProductionLogRecord {
     required this.operationName,
     required this.sewingSetName,
     required this.articleName,
+    required this.type,
+    required this.stopReason,
     required this.qty,
     this.startTime,
     this.endTime,
@@ -64,12 +68,22 @@ class _DayProductionLogRecord {
       ? endTime!.difference(startTime!)
       : null;
 
+  int get durationSeconds => duration?.inSeconds ?? 0;
+
+  String get normalizedType {
+    final raw = type.trim();
+    return raw.isEmpty ? 'Production' : raw;
+  }
+
+  bool get isProduction => normalizedType.toLowerCase() == 'production';
+  bool get isPause => normalizedType.toLowerCase() == 'pause';
+  bool get isRepos => normalizedType.toLowerCase() == 'repos';
+  bool get isStop => normalizedType.toLowerCase() == 'stop';
+
   String get durationLabel {
     final d = duration;
     if (d == null) return '—';
-    final m = d.inMinutes;
-    final s = d.inSeconds % 60;
-    return m > 0 ? '${m}m ${s.toString().padLeft(2, '0')}s' : '${d.inSeconds}s';
+    return _fmtHms(d.inSeconds);
   }
 
   String get timeRangeLabel {
@@ -80,6 +94,8 @@ class _DayProductionLogRecord {
   }
 
   Color get perfColor {
+    if (isStop) return _kRed;
+    if (isPause || isRepos) return _kOrange;
     final d = duration;
     final target = targetTimeSeconds;
     final limit = justSalaryTimeSeconds;
@@ -88,6 +104,107 @@ class _DayProductionLogRecord {
     if (actual <= target) return _kGreen;
     if (limit != null && limit > 0 && actual <= limit) return _kOrange;
     return _kRed;
+  }
+
+  IconData get typeIcon {
+    if (isStop) return Icons.stop_circle_rounded;
+    if (isPause) return Icons.pause_circle_rounded;
+    if (isRepos) return Icons.free_breakfast_rounded;
+    return Icons.bolt_rounded;
+  }
+
+  String get titleLabel {
+    if (isStop || isPause || isRepos) return normalizedType;
+    return paquetName.isNotEmpty ? paquetName : 'Production';
+  }
+
+  String? get secondaryLabel {
+    if (isStop && stopReason.trim().isNotEmpty) return stopReason.trim();
+    if (isPause || isRepos) {
+      return operationName.isNotEmpty ? operationName : null;
+    }
+    return operationName.isNotEmpty ? operationName : null;
+  }
+}
+
+class _DaySummary {
+  final int productionSeconds;
+  final int pauseSeconds;
+  final int stopSeconds;
+  final int reposSeconds;
+  final int pieces;
+  final int completedLogs;
+  final int sewingSetCount;
+  final double gains;
+  final DateTime? firstStart;
+  final DateTime? lastEnd;
+
+  const _DaySummary({
+    required this.productionSeconds,
+    required this.pauseSeconds,
+    required this.stopSeconds,
+    required this.reposSeconds,
+    required this.pieces,
+    required this.completedLogs,
+    required this.sewingSetCount,
+    required this.gains,
+    required this.firstStart,
+    required this.lastEnd,
+  });
+
+  factory _DaySummary.fromLogs(List<_DayProductionLogRecord> logs) {
+    var productionSeconds = 0;
+    var pauseSeconds = 0;
+    var stopSeconds = 0;
+    var reposSeconds = 0;
+    var pieces = 0;
+    var completedLogs = 0;
+    var gains = 0.0;
+    DateTime? firstStart;
+    DateTime? lastEnd;
+    final sewingSets = <String>{};
+
+    for (final log in logs) {
+      final seconds = log.durationSeconds;
+      if (log.isStop) {
+        stopSeconds += seconds;
+      } else if (log.isRepos) {
+        reposSeconds += seconds;
+      } else if (log.isPause) {
+        pauseSeconds += seconds;
+      } else {
+        productionSeconds += seconds;
+      }
+
+      pieces += log.qty;
+      gains += log.coutPaquet ?? 0;
+      if (log.endTime != null) completedLogs += 1;
+      if (log.sewingSetName.trim().isNotEmpty) {
+        sewingSets.add(log.sewingSetName.trim());
+      }
+
+      if (log.startTime != null &&
+          (firstStart == null || log.startTime!.isBefore(firstStart))) {
+        firstStart = log.startTime;
+      }
+      if (log.endTime != null &&
+          (lastEnd == null || log.endTime!.isAfter(lastEnd))) {
+        lastEnd = log.endTime;
+      }
+    }
+
+    return _DaySummary(
+      productionSeconds: productionSeconds,
+      pauseSeconds: pauseSeconds,
+      stopSeconds: stopSeconds,
+      reposSeconds: reposSeconds,
+      pieces: pieces,
+      completedLogs: completedLogs,
+      sewingSetCount: sewingSets.length,
+      gains: gains,
+      firstStart: firstStart,
+      lastEnd: lastEnd,
+    );
   }
 }
 
@@ -232,6 +349,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 operationName: m['operationName'] as String? ?? '',
                 sewingSetName: m['sewingSetName'] as String? ?? '',
                 articleName: m['articleName'] as String? ?? '',
+                type: m['type'] as String? ?? '',
+                stopReason: m['stopReason'] as String? ?? '',
                 qty: m['qty'] as int? ?? 0,
                 startTime: _parseDate(m['startTime'] as String?),
                 endTime: _parseDate(m['endTime'] as String?),
@@ -444,53 +563,150 @@ class _HistoryScreenState extends State<HistoryScreen> {
       );
     }
 
-    final totalQty = _dayLogs.fold<int>(0, (sum, log) => sum + log.qty);
-    final totalEarnings =
-        _dayLogs.fold<double>(0, (sum, log) => sum + (log.coutPaquet ?? 0));
-    final completed = _dayLogs.where((log) => log.endTime != null).length;
-    final sewingSets = _dayLogs
-        .map((log) => log.sewingSetName)
-        .where((name) => name.trim().isNotEmpty)
-        .toSet()
-        .length;
+    final summary = _DaySummary.fromLogs(_dayLogs);
 
-    return Column(
-      children: [
-        Container(
-          margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: BoxDecoration(
-            color: _kCard,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: _kBorder),
-          ),
-          child: Wrap(
-            alignment: WrapAlignment.spaceAround,
-            spacing: 18,
-            runSpacing: 12,
-            children: [
-              _StatChip(
-                  Icons.inventory_2_rounded, '$totalQty', 'pièces', _kBlue),
-              _StatChip(Icons.check_circle_rounded, '$completed', 'terminés',
-                  _kGreen),
-              _StatChip(Icons.layers_rounded, '$sewingSets', 'sets', _kOrange),
-              if (totalEarnings > 0)
-                _StatChip(
-                  Icons.payments_rounded,
-                  '${totalEarnings.toStringAsFixed(0)} DA',
-                  'gains',
-                  _kGold,
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [_kCard, _kSurface],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: _kBorder),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.16),
+                  blurRadius: 18,
+                  offset: const Offset(0, 10),
                 ),
-            ],
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.insights_rounded, color: _kGold, size: 20),
+                    SizedBox(width: 10),
+                    Text(
+                      'Récapitulatif de la journée',
+                      style: TextStyle(
+                        color: _kText,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _selectedDay?.displayName.isNotEmpty == true
+                      ? _selectedDay!.displayName
+                      : _selectedDay?.dateStr ?? '',
+                  style: const TextStyle(color: _kDim, fontSize: 12),
+                ),
+                const SizedBox(height: 18),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    _SummaryTile(
+                      icon: Icons.bolt_rounded,
+                      title: 'Production',
+                      value: _fmtHms(summary.productionSeconds),
+                      subtitle: '${summary.pieces} pcs',
+                      color: _kGreen,
+                    ),
+                    _SummaryTile(
+                      icon: Icons.pause_circle_rounded,
+                      title: 'Pauses',
+                      value: _fmtHms(summary.pauseSeconds),
+                      subtitle: 'Total pauses',
+                      color: _kOrange,
+                    ),
+                    _SummaryTile(
+                      icon: Icons.stop_circle_rounded,
+                      title: 'Stops',
+                      value: _fmtHms(summary.stopSeconds),
+                      subtitle: 'Total arrêts',
+                      color: _kRed,
+                    ),
+                    _SummaryTile(
+                      icon: Icons.free_breakfast_rounded,
+                      title: 'Repos',
+                      value: _fmtHms(summary.reposSeconds),
+                      subtitle: 'Total repos',
+                      color: _kBlue,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    _InfoPill(
+                      icon: Icons.layers_rounded,
+                      label: '${summary.sewingSetCount} sewing sets',
+                      color: _kGold,
+                    ),
+                    _InfoPill(
+                      icon: Icons.check_circle_rounded,
+                      label: '${summary.completedLogs} activités terminées',
+                      color: _kGreen,
+                    ),
+                    if (summary.gains > 0)
+                      _InfoPill(
+                        icon: Icons.payments_rounded,
+                        label: '${summary.gains.toStringAsFixed(1)} DA',
+                        color: _kGold,
+                      ),
+                    if (summary.firstStart != null || summary.lastEnd != null)
+                      _InfoPill(
+                        icon: Icons.schedule_rounded,
+                        label:
+                            '${summary.firstStart != null ? _fmtTime(summary.firstStart!) : '--:--'} → ${summary.lastEnd != null ? _fmtTime(summary.lastEnd!) : '--:--'}',
+                        color: _kBlue,
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
-        Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-            itemCount: _dayLogs.length,
-            itemBuilder: (_, i) => _DayProductionLogCard(log: _dayLogs[i]),
+        const SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(16, 18, 16, 10),
+            child: Row(
+              children: [
+                Icon(Icons.timeline_rounded, color: _kText, size: 18),
+                SizedBox(width: 8),
+                Text(
+                  'Activités détaillées',
+                  style: TextStyle(
+                    color: _kText,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
+        SliverList.builder(
+          itemCount: _dayLogs.length,
+          itemBuilder: (_, i) => Padding(
+            padding: EdgeInsets.fromLTRB(16, i == 0 ? 0 : 0, 16, 10),
+            child: _DayProductionLogCard(log: _dayLogs[i]),
+          ),
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 16)),
       ],
     );
   }
@@ -598,12 +814,15 @@ class _DayProductionLogCard extends StatelessWidget {
     final color = log.perfColor;
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.08),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withOpacity(0.32)),
+        gradient: LinearGradient(
+          colors: [color.withOpacity(0.12), _kCard],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: color.withOpacity(0.28)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -612,30 +831,53 @@ class _DayProductionLogCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                width: 10,
-                height: 10,
-                margin: const EdgeInsets.only(top: 4),
+                width: 42,
+                height: 42,
                 decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: color,
+                  color: color.withOpacity(0.16),
+                  borderRadius: BorderRadius.circular(12),
                 ),
+                child: Icon(log.typeIcon, color: color, size: 20),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      log.paquetName.isNotEmpty ? log.paquetName : 'Paquet',
-                      style: const TextStyle(
-                        color: _kText,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                      ),
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        Text(
+                          log.titleLabel,
+                          style: const TextStyle(
+                            color: _kText,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: color.withOpacity(0.16),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            log.normalizedType.toUpperCase(),
+                            style: TextStyle(
+                              color: color,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    if (log.operationName.isNotEmpty)
+                    if (log.secondaryLabel != null)
                       Text(
-                        log.operationName,
+                        log.secondaryLabel!,
                         style: const TextStyle(color: _kDim, fontSize: 11),
                       ),
                   ],
@@ -644,19 +886,20 @@ class _DayProductionLogCard extends StatelessWidget {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Text(
-                    '${log.qty} pcs',
-                    style: const TextStyle(
-                      color: _kBlue,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
+                  if (log.qty > 0)
+                    Text(
+                      '${log.qty} pcs',
+                      style: const TextStyle(
+                        color: _kBlue,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
                   Text(
                     log.durationLabel,
                     style: TextStyle(
                       color: color,
-                      fontSize: 12,
+                      fontSize: 13,
                       fontWeight: FontWeight.w900,
                       fontFamily: 'monospace',
                     ),
@@ -674,12 +917,14 @@ class _DayProductionLogCard extends StatelessWidget {
               if (log.sewingSetName.isNotEmpty)
                 _Chip(log.sewingSetName, _kOrange),
               if (log.articleName.isNotEmpty) _Chip(log.articleName, _kGold),
+              if (log.isStop && log.stopReason.trim().isNotEmpty)
+                _Chip(log.stopReason.trim(), _kRed),
               if (log.targetTimeSeconds != null && log.targetTimeSeconds! > 0)
-                _Chip('Cible ${_fmtSecs(log.targetTimeSeconds!.round())}',
+                _Chip('Cible ${_fmtHms(log.targetTimeSeconds!.round())}',
                     _kGreen),
               if (log.justSalaryTimeSeconds != null &&
                   log.justSalaryTimeSeconds! > 0)
-                _Chip('Seuil ${_fmtSecs(log.justSalaryTimeSeconds!.round())}',
+                _Chip('Seuil ${_fmtHms(log.justSalaryTimeSeconds!.round())}',
                     _kOrange),
               if (log.coutPaquet != null && log.coutPaquet! > 0)
                 _Chip('${log.coutPaquet!.toStringAsFixed(1)} DA', _kGold),
@@ -691,35 +936,100 @@ class _DayProductionLogCard extends StatelessWidget {
   }
 }
 
-class _StatChip extends StatelessWidget {
+class _SummaryTile extends StatelessWidget {
   final IconData icon;
+  final String title;
   final String value;
-  final String label;
+  final String subtitle;
   final Color color;
 
-  const _StatChip(this.icon, this.value, this.label, this.color);
+  const _SummaryTile({
+    required this.icon,
+    required this.title,
+    required this.value,
+    required this.subtitle,
+    required this.color,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, color: color, size: 18),
-        const SizedBox(height: 3),
-        Text(
-          value,
-          style: TextStyle(
-            color: color,
-            fontSize: 14,
-            fontWeight: FontWeight.w900,
-            fontFamily: 'monospace',
+    return Container(
+      width: 188,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: color.withOpacity(0.24)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, color: color, size: 20),
+          const SizedBox(height: 10),
+          Text(
+            title,
+            style: const TextStyle(
+              color: _kText,
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+            ),
           ),
-        ),
-        Text(
-          label,
-          style: const TextStyle(color: _kDim, fontSize: 10),
-        ),
-      ],
+          const SizedBox(height: 4),
+          Text(
+            value,
+            style: TextStyle(
+              color: color,
+              fontSize: 18,
+              fontWeight: FontWeight.w900,
+              fontFamily: 'monospace',
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            subtitle,
+            style: const TextStyle(color: _kDim, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoPill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  const _InfoPill({
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withOpacity(0.22)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: color, size: 15),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: const TextStyle(
+              color: _kText,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -870,8 +1180,10 @@ String _fmtTime(DateTime dt) {
   return '$h:$m';
 }
 
-String _fmtSecs(int totalSeconds) {
-  final m = totalSeconds ~/ 60;
-  final s = totalSeconds % 60;
-  return m > 0 ? '${m}m ${s.toString().padLeft(2, '0')}s' : '${s}s';
+String _fmtHms(int totalSeconds) {
+  final safe = totalSeconds < 0 ? 0 : totalSeconds;
+  final h = safe ~/ 3600;
+  final m = (safe % 3600) ~/ 60;
+  final s = safe % 60;
+  return '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
 }

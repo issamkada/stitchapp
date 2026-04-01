@@ -205,6 +205,10 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   bool _cameraDetecting = false;
   bool _submitting = false;
   bool _badgeFocusSuspended = false;
+  bool _cameraPermissionGranted = false;
+  bool _cameraDesiredRunning = true;
+  bool _cameraStarted = false;
+  Future<void> _cameraOp = Future.value();
   Employee? _employee;
   DateTime? _lastHardwareKeyAt;
   String? _lastCameraCode;
@@ -240,11 +244,13 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     super.didChangeAppLifecycleState(state);
     switch (state) {
       case AppLifecycleState.resumed:
-        _cameraCtrl.start();
+        _cameraDesiredRunning = true;
+        unawaited(_startCameraSafely());
         break;
       case AppLifecycleState.inactive:
       case AppLifecycleState.paused:
-        _cameraCtrl.stop();
+        _cameraDesiredRunning = false;
+        unawaited(_stopCameraSafely());
         break;
       default:
         break;
@@ -253,8 +259,15 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
 
   Future<void> _requestCameraPermission() async {
     final status = await Permission.camera.status;
-    if (!status.isGranted) {
-      await Permission.camera.request();
+    if (status.isGranted) {
+      _cameraPermissionGranted = true;
+      await _startCameraSafely();
+      return;
+    }
+    final result = await Permission.camera.request();
+    _cameraPermissionGranted = result.isGranted;
+    if (_cameraPermissionGranted) {
+      await _restartCameraSafely();
     }
   }
 
@@ -891,18 +904,69 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   }
 
   Future<void> _restartLoginCamera() async {
-    await _pauseLoginCamera();
-    await Future.delayed(const Duration(milliseconds: 180));
-    if (!mounted) return;
-    try {
-      await _cameraCtrl.start();
-    } catch (_) {}
+    _cameraDesiredRunning = true;
+    await _restartCameraSafely();
   }
 
   Future<void> _pauseLoginCamera() async {
-    try {
-      await _cameraCtrl.stop();
-    } catch (_) {}
+    _cameraDesiredRunning = false;
+    await _stopCameraSafely();
+  }
+
+  Future<void> _queueCameraOp(Future<void> Function() action) {
+    _cameraOp = _cameraOp.then((_) => action()).catchError((_) {});
+    return _cameraOp;
+  }
+
+  Future<void> _startCameraSafely() {
+    return _queueCameraOp(() async {
+      if (!mounted || !_cameraPermissionGranted || !_cameraDesiredRunning) {
+        return;
+      }
+      if (_cameraStarted) return;
+      try {
+        await _cameraCtrl.start();
+        _cameraStarted = true;
+      } catch (_) {
+        _cameraStarted = false;
+      }
+    });
+  }
+
+  Future<void> _stopCameraSafely() {
+    return _queueCameraOp(() async {
+      if (!_cameraStarted) return;
+      try {
+        await _cameraCtrl.stop();
+      } catch (_) {
+      } finally {
+        _cameraStarted = false;
+      }
+    });
+  }
+
+  Future<void> _restartCameraSafely() {
+    return _queueCameraOp(() async {
+      if (!mounted || !_cameraPermissionGranted || !_cameraDesiredRunning) {
+        return;
+      }
+      try {
+        if (_cameraStarted) {
+          await _cameraCtrl.stop();
+          _cameraStarted = false;
+        }
+      } catch (_) {}
+      await Future.delayed(const Duration(milliseconds: 220));
+      if (!mounted || !_cameraPermissionGranted || !_cameraDesiredRunning) {
+        return;
+      }
+      try {
+        await _cameraCtrl.start();
+        _cameraStarted = true;
+      } catch (_) {
+        _cameraStarted = false;
+      }
+    });
   }
 
   Future<void> _copyDeviceId() async {

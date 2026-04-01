@@ -307,7 +307,7 @@ class SessionProvider extends ChangeNotifier {
   }
 
   void startPause({
-    required String pauseRecordId,
+    String? pauseRecordId,
     required String reason,
     DateTime? startedAt,
     bool isStop = false,
@@ -320,6 +320,15 @@ class SessionProvider extends ChangeNotifier {
     activePauseReason = reason;
     status = ScanStatus.processing;
     statusMessage = isStop ? 'Stop · $reason' : 'Pause · $reason';
+    notifyListeners();
+  }
+
+  void setActivePauseIds({
+    String? pauseRecordId,
+    String? productionLogRecordId,
+  }) {
+    activePauseRecordId = pauseRecordId;
+    activePauseProductionLogId = productionLogRecordId;
     notifyListeners();
   }
 

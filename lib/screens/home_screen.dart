@@ -64,35 +64,42 @@ class _Dims {
         isTablet = MediaQuery.of(ctx).size.shortestSide >= 600;
 
   // ── Top bar ────────────────────────────────────────────────────────────
-  double get topBarH => isTablet ? 52 : (isLandscape ? 44 : 48);
-  double get topClockSize => isTablet ? 22 : (isLandscape ? 18 : 16);
-  double get topNameSize => isTablet ? 14 : (isLandscape ? 13 : 12);
-  double get topPadH => isTablet ? 16 : 10;
+  double get topBarH => isTablet ? 78 : (isLandscape ? 48 : 52);
+  double get topClockSize => isTablet ? 30 : (isLandscape ? 18 : 16);
+  double get topNameSize => isTablet ? 20 : (isLandscape ? 13 : 12);
+  double get topPadH => isTablet ? 22 : 10;
   bool get topShowMachine => isTablet || isLandscape;
   bool get topShowArticleOp => isTablet || isLandscape;
 
   // ── Camera strip ───────────────────────────────────────────────────────
-  double get cameraH =>
-      isLandscape ? (sh * 0.28).clamp(120, 180) : (sh * 0.16).clamp(100, 140);
+  double get cameraH => isTablet
+      ? (sh * 0.22).clamp(170, 240)
+      : isLandscape
+          ? (sh * 0.28).clamp(120, 180)
+          : (sh * 0.16).clamp(100, 140);
 
   // ── Bottom zone ────────────────────────────────────────────────────────
-  double get bottomH => isTablet ? 96 : (isLandscape ? 80 : 76);
-  double get btnW => isTablet ? 116 : (isLandscape ? 96 : 88);
-  double get btnFontSz => isTablet ? 11 : 10;
-  double get btnIconSz => isTablet ? 26 : 22;
+  double get bottomH => isTablet ? 140 : (isLandscape ? 80 : 76);
+  double get btnW => isTablet ? 164 : (isLandscape ? 96 : 88);
+  double get btnFontSz => isTablet ? 16 : 10;
+  double get btnIconSz => isTablet ? 34 : 22;
 
   // ── Earnings bar (landscape side column) ──────────────────────────────
-  double get earningsBarW => isTablet ? 100 : 80;
+  double get earningsBarW => isTablet ? 138 : 80;
 
   // ── Progress zone ──────────────────────────────────────────────────────
-  double get progressPadH => isTablet ? 12 : 8;
-  double get progressPadV => isTablet ? 10 : 6;
-  double get tagFontSz => isTablet ? 11 : 10;
-  double get batchNameSz => isTablet ? 15 : 13;
-  double get statusFontSz => isTablet ? 13 : 11;
+  double get progressPadH => isTablet ? 20 : 8;
+  double get progressPadV => isTablet ? 18 : 6;
+  double get tagFontSz => isTablet ? 14 : 10;
+  double get batchNameSz => isTablet ? 24 : 13;
+  double get statusFontSz => isTablet ? 18 : 11;
 
   // ── Portrait earnings strip ────────────────────────────────────────────
-  double get earningsStripH => isTablet ? 44 : 40;
+  double get earningsStripH => isTablet ? 70 : 40;
+
+  // ── General tablet scale ───────────────────────────────────────────────
+  double get sectionRadius => isTablet ? 24 : 16;
+  double get panelStroke => isTablet ? 1.6 : 1.0;
 }
 
 // ─── COMPLETED BATCH MODEL ────────────────────────────────────────────────────
@@ -159,6 +166,10 @@ class _HomeScreenState extends State<HomeScreen>
 
   late final MobileScannerController _cameraCtrl;
   bool _cameraDetecting = false;
+  bool _cameraPermissionGranted = false;
+  bool _cameraDesiredRunning = true;
+  bool _cameraStarted = false;
+  Future<void> _cameraOp = Future.value();
 
   // ── Animation controllers ───────────────────────────────────────────────
   late AnimationController _pulseCtrl; // camera scan line
@@ -258,6 +269,8 @@ class _HomeScreenState extends State<HomeScreen>
     _loadOperations();
     _warmCache();
     _requestCameraPermission();
+    unawaited(_getPauseReasons());
+    unawaited(_getStopReasons());
     _reclaimFocus();
 
     // Background cache refresh every 4 hours
@@ -288,11 +301,13 @@ class _HomeScreenState extends State<HomeScreen>
     super.didChangeAppLifecycleState(state);
     switch (state) {
       case AppLifecycleState.resumed:
-        _cameraCtrl.start();
+        _cameraDesiredRunning = true;
+        unawaited(_startCameraSafely());
         break;
       case AppLifecycleState.inactive:
       case AppLifecycleState.paused:
-        _cameraCtrl.stop();
+        _cameraDesiredRunning = false;
+        unawaited(_stopCameraSafely());
         break;
       default:
         break;
@@ -304,14 +319,72 @@ class _HomeScreenState extends State<HomeScreen>
   // ════════════════════════════════════════════════════════════════════════
   Future<void> _requestCameraPermission() async {
     final status = await Permission.camera.status;
-    if (!status.isGranted) {
-      final result = await Permission.camera.request();
-      if (result.isGranted && mounted) {
-        await _cameraCtrl.stop();
-        await Future.delayed(const Duration(milliseconds: 300));
-        await _cameraCtrl.start();
-      }
+    if (status.isGranted) {
+      _cameraPermissionGranted = true;
+      await _startCameraSafely();
+      return;
     }
+    final result = await Permission.camera.request();
+    _cameraPermissionGranted = result.isGranted;
+    if (_cameraPermissionGranted && mounted) {
+      await _restartCameraSafely();
+    }
+  }
+
+  Future<void> _queueCameraOp(Future<void> Function() action) {
+    _cameraOp = _cameraOp.then((_) => action()).catchError((_) {});
+    return _cameraOp;
+  }
+
+  Future<void> _startCameraSafely() {
+    return _queueCameraOp(() async {
+      if (!mounted || !_cameraPermissionGranted || !_cameraDesiredRunning) {
+        return;
+      }
+      if (_cameraStarted) return;
+      try {
+        await _cameraCtrl.start();
+        _cameraStarted = true;
+      } catch (_) {
+        _cameraStarted = false;
+      }
+    });
+  }
+
+  Future<void> _stopCameraSafely() {
+    return _queueCameraOp(() async {
+      if (!_cameraStarted) return;
+      try {
+        await _cameraCtrl.stop();
+      } catch (_) {
+      } finally {
+        _cameraStarted = false;
+      }
+    });
+  }
+
+  Future<void> _restartCameraSafely() {
+    return _queueCameraOp(() async {
+      if (!mounted || !_cameraPermissionGranted || !_cameraDesiredRunning) {
+        return;
+      }
+      try {
+        if (_cameraStarted) {
+          await _cameraCtrl.stop();
+          _cameraStarted = false;
+        }
+      } catch (_) {}
+      await Future.delayed(const Duration(milliseconds: 220));
+      if (!mounted || !_cameraPermissionGranted || !_cameraDesiredRunning) {
+        return;
+      }
+      try {
+        await _cameraCtrl.start();
+        _cameraStarted = true;
+      } catch (_) {
+        _cameraStarted = false;
+      }
+    });
   }
 
   void _reclaimFocus() {
@@ -1215,8 +1288,16 @@ class _HomeScreenState extends State<HomeScreen>
     final session = context.read<SessionProvider>();
     final pauseId = session.activePauseRecordId;
     final pauseLogId = session.activePauseProductionLogId;
-    if (!session.isPaused || pauseId == null || pauseId.isEmpty) {
+    if (!session.isPaused) {
       return true;
+    }
+    if (pauseId == null || pauseId.isEmpty) {
+      session.setError('Pause en cours de synchronisation...');
+      if (showFeedback && mounted) {
+        _showToast('Veuillez patienter...', _kOrange);
+      }
+      _reclaimFocus();
+      return false;
     }
 
     final endedAt = DateTime.now();
@@ -1294,18 +1375,6 @@ class _HomeScreenState extends State<HomeScreen>
       return;
     }
 
-    session.setProcessing('Vérification du Production Log...');
-    final activeLogIds = await _awaitActiveProductionLogIds(session);
-
-    if (activeLogIds.isEmpty) {
-      session.setError('Pause impossible · Production Log manquant');
-      if (mounted) {
-        _showToast('Pause impossible', _kRed);
-      }
-      _reclaimFocus();
-      return;
-    }
-
     final reason = await _showPauseReasonPicker();
     if (reason == null || reason.isEmpty) {
       _reclaimFocus();
@@ -1313,26 +1382,39 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     final startedAt = DateTime.now();
-    session.setProcessing('Création de la pause...');
+    session.startPause(
+      reason: reason,
+      startedAt: startedAt,
+    );
+    _showToast('Pause · $reason', _kOrange);
 
     try {
-      final pauseLogId = await _createStatusProductionLog(
+      final activeLogIds = await _awaitActiveProductionLogIds(session);
+      if (activeLogIds.isEmpty) {
+        session.endPause(endedAt: startedAt);
+        session.setError('Pause impossible · Production Log manquant');
+        if (mounted) {
+          _showToast('Pause impossible', _kRed);
+        }
+        return;
+      }
+
+      final pauseLogFuture = _createStatusProductionLog(
         type: _pauseProductionLogType(reason),
         startedAt: startedAt,
       );
-      final pauseId = await _airtable.createPause(
+      final pauseFuture = _airtable.createPause(
         productionLogRecordIds: activeLogIds,
         startPause: startedAt,
         reason: reason,
       );
-      session.startPause(
-        pauseRecordId: pauseId,
-        reason: reason,
-        startedAt: startedAt,
-        productionLogRecordId: pauseLogId,
+      final results = await Future.wait<String>([pauseLogFuture, pauseFuture]);
+      session.setActivePauseIds(
+        productionLogRecordId: results[0],
+        pauseRecordId: results[1],
       );
-      _showToast('Pause · $reason', _kOrange);
     } catch (e) {
+      session.endPause(endedAt: startedAt);
       session.setError('Erreur création pause');
       if (mounted) {
         await _showErrorDialog('Erreur Pause', e.toString());
@@ -1457,16 +1539,6 @@ class _HomeScreenState extends State<HomeScreen>
       return;
     }
 
-    session.setProcessing('Vérification du Production Log...');
-    final activeLogIds = await _awaitActiveProductionLogIds(session);
-
-    if (activeLogIds.isEmpty) {
-      session.setError('Stop impossible · Production Log manquant');
-      _showToast('Stop impossible', _kRed);
-      _reclaimFocus();
-      return;
-    }
-
     final reason = await _showStopReasonPicker();
     if (reason == null || reason.isEmpty) {
       _reclaimFocus();
@@ -1474,34 +1546,47 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     final startedAt = DateTime.now();
-    session.setProcessing('Enregistrement du stop...');
+    session.startPause(
+      reason: reason,
+      startedAt: startedAt,
+      isStop: true,
+    );
+    _showToast('Stop · $reason', _kRed);
 
     try {
-      for (final logId in activeLogIds) {
-        await _airtable.updateProductionLogStopReason(
-          recordId: logId,
-          reason: reason,
-        );
+      final activeLogIds = await _awaitActiveProductionLogIds(session);
+      if (activeLogIds.isEmpty) {
+        session.endPause(endedAt: startedAt);
+        session.setError('Stop impossible · Production Log manquant');
+        _showToast('Stop impossible', _kRed);
+        return;
       }
 
-      final stopLogId = await _createStatusProductionLog(
+      final updateStopReasonFuture = Future.wait<void>([
+        for (final logId in activeLogIds)
+          _airtable.updateProductionLogStopReason(
+            recordId: logId,
+            reason: reason,
+          ),
+      ]);
+
+      final stopLogFuture = _createStatusProductionLog(
         type: 'Stop',
         startedAt: startedAt,
       );
-      final pauseId = await _airtable.createStop(
+      final stopFuture = _airtable.createStop(
         productionLogRecordIds: activeLogIds,
         startStop: startedAt,
         reason: reason,
       );
-      session.startPause(
-        pauseRecordId: pauseId,
-        reason: reason,
-        startedAt: startedAt,
-        isStop: true,
-        productionLogRecordId: stopLogId,
+      await updateStopReasonFuture;
+      final results = await Future.wait<String>([stopLogFuture, stopFuture]);
+      session.setActivePauseIds(
+        productionLogRecordId: results[0],
+        pauseRecordId: results[1],
       );
-      _showToast('Stop · $reason', _kRed);
     } catch (e) {
+      session.endPause(endedAt: startedAt);
       session.setError('Erreur stop');
       if (mounted) {
         await _showErrorDialog('Erreur Stop', e.toString());
@@ -2311,20 +2396,78 @@ class _HomeScreenState extends State<HomeScreen>
         child: Scaffold(
           backgroundColor: _bg,
           body: SafeArea(
-            child: Consumer<SessionProvider>(
-              builder: (_, session, __) => AnimatedBuilder(
-                animation: _flashAnim,
-                builder: (_, child) => ColoredBox(
-                  color: _kGreen.withOpacity(_flashAnim.value * 0.04),
-                  child: child,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          _bg,
+                          _surface.withOpacity(0.92),
+                          _bg,
+                        ],
+                        stops: const [0.0, 0.52, 1.0],
+                      ),
+                    ),
+                  ),
                 ),
-                child: SlideTransition(
-                  position: _slideAnim,
-                  child: d.isLandscape
-                      ? _buildLandscapeLayout(session, d)
-                      : _buildPortraitLayout(session, d),
+                Positioned(
+                  top: -90,
+                  right: -40,
+                  child: IgnorePointer(
+                    child: Container(
+                      width: 260,
+                      height: 260,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RadialGradient(
+                          colors: [
+                            AppThemeData.accent.withOpacity(0.10),
+                            Colors.transparent,
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+                Positioned(
+                  bottom: 100,
+                  left: -50,
+                  child: IgnorePointer(
+                    child: Container(
+                      width: 220,
+                      height: 220,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RadialGradient(
+                          colors: [
+                            AppThemeData.primary.withOpacity(0.08),
+                            Colors.transparent,
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Consumer<SessionProvider>(
+                  builder: (_, session, __) => AnimatedBuilder(
+                    animation: _flashAnim,
+                    builder: (_, child) => ColoredBox(
+                      color: _kGreen.withOpacity(_flashAnim.value * 0.04),
+                      child: child,
+                    ),
+                    child: SlideTransition(
+                      position: _slideAnim,
+                      child: d.isLandscape
+                          ? _buildLandscapeLayout(session, d)
+                          : _buildPortraitLayout(session, d),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -2375,13 +2518,11 @@ class _HomeScreenState extends State<HomeScreen>
   Widget _buildEarningsStripPortrait(SessionProvider session, _Dims d) {
     return Container(
       height: d.earningsStripH,
-      margin: const EdgeInsets.fromLTRB(10, 5, 10, 0),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: _surface,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: _border),
-      ),
+      margin: EdgeInsets.fromLTRB(
+          d.isTablet ? 18 : 10, d.isTablet ? 10 : 5, d.isTablet ? 18 : 10, 0),
+      padding: EdgeInsets.symmetric(
+          horizontal: d.isTablet ? 18 : 10, vertical: d.isTablet ? 10 : 5),
+      decoration: _panelDecoration(d, accent: _kBlue, elevated: true),
       child: AnimatedBuilder(
         animation: _earningsAnim,
         builder: (_, __) {
@@ -2402,19 +2543,19 @@ class _HomeScreenState extends State<HomeScreen>
             // Label
             Text('GAINS',
                 style: TextStyle(
-                    fontSize: 9,
+                    fontSize: d.isTablet ? 12 : 9,
                     fontWeight: FontWeight.w900,
                     color: _dim,
-                    letterSpacing: 1.5)),
-            const SizedBox(width: 8),
+                    letterSpacing: d.isTablet ? 2.2 : 1.5)),
+            SizedBox(width: d.isTablet ? 12 : 8),
             // Amount
             Text('${disp.toStringAsFixed(0)} DA',
                 style: TextStyle(
-                    fontSize: 13,
+                    fontSize: d.isTablet ? 20 : 13,
                     fontWeight: FontWeight.w900,
                     fontFamily: 'monospace',
                     color: c)),
-            const SizedBox(width: 10),
+            SizedBox(width: d.isTablet ? 14 : 10),
             // Horizontal progress bar
             Expanded(
               child: LayoutBuilder(builder: (_, box) {
@@ -2422,20 +2563,20 @@ class _HomeScreenState extends State<HomeScreen>
                 return Stack(children: [
                   // Background
                   Container(
-                    height: 8,
+                    height: d.isTablet ? 12 : 8,
                     decoration: BoxDecoration(
                       color: _kCard,
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(d.isTablet ? 8 : 4),
                       border: Border.all(color: _kBorder),
                     ),
                   ),
                   // Fill
                   Container(
-                    height: 8,
+                    height: d.isTablet ? 12 : 8,
                     width: (w * fillFrac).clamp(0.0, w),
                     decoration: BoxDecoration(
                       color: c,
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(d.isTablet ? 8 : 4),
                       boxShadow: [
                         BoxShadow(color: c.withOpacity(0.5), blurRadius: 6)
                       ],
@@ -2460,10 +2601,10 @@ class _HomeScreenState extends State<HomeScreen>
                 ]);
               }),
             ),
-            const SizedBox(width: 8),
+            SizedBox(width: d.isTablet ? 12 : 8),
             // Goal
             Text('/ ${_targetDayDA.round()} DA',
-                style: TextStyle(fontSize: 9, color: _dim)),
+                style: TextStyle(fontSize: d.isTablet ? 12 : 9, color: _dim)),
           ]);
         },
       ),
@@ -2483,8 +2624,20 @@ class _HomeScreenState extends State<HomeScreen>
       height: d.topBarH,
       padding: EdgeInsets.symmetric(horizontal: d.topPadH),
       decoration: BoxDecoration(
-        color: _surface,
-        border: Border(bottom: BorderSide(color: _border)),
+        color: _surface.withOpacity(0.92),
+        border: Border(
+          bottom: BorderSide(
+            color: AppThemeData.primary.withOpacity(0.2),
+            width: d.panelStroke,
+          ),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.08),
+            blurRadius: 18,
+            offset: const Offset(0, 6),
+          ),
+        ],
       ),
       child: Row(children: [
         // ── Clock ────────────────────────────────────────────────────────
@@ -2497,18 +2650,18 @@ class _HomeScreenState extends State<HomeScreen>
             style: TextStyle(
                 fontSize: d.topClockSize,
                 fontFamily: 'monospace',
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w900,
                 color: _kGold,
-                letterSpacing: 1),
+                letterSpacing: d.isTablet ? 1.6 : 1),
           ),
         ),
-        const SizedBox(width: 10),
+        SizedBox(width: d.isTablet ? 14 : 10),
         const _VDivider(),
-        const SizedBox(width: 10),
+        SizedBox(width: d.isTablet ? 14 : 10),
 
         // ── Employee ─────────────────────────────────────────────────────
-        Icon(Icons.person_rounded, color: _dim, size: 14),
-        const SizedBox(width: 4),
+        Icon(Icons.person_rounded, color: _dim, size: d.isTablet ? 20 : 14),
+        SizedBox(width: d.isTablet ? 8 : 4),
         Flexible(
           child: Text(
             session.currentEmployee?.name ?? '— Badge requis —',
@@ -2522,16 +2675,17 @@ class _HomeScreenState extends State<HomeScreen>
         ),
 
         if (!isNarrow) ...[
-          const SizedBox(width: 10),
+          SizedBox(width: d.isTablet ? 14 : 10),
           const _VDivider(),
-          const SizedBox(width: 10),
+          SizedBox(width: d.isTablet ? 14 : 10),
           // ── Machine ────────────────────────────────────────────────────
-          Icon(Icons.precision_manufacturing_rounded, color: _dim, size: 14),
-          const SizedBox(width: 4),
+          Icon(Icons.precision_manufacturing_rounded,
+              color: _dim, size: d.isTablet ? 20 : 14),
+          SizedBox(width: d.isTablet ? 8 : 4),
           Text(
             session.machineRegistered ? session.machineId : 'NON ENREG.',
             style: TextStyle(
-                fontSize: 12,
+                fontSize: d.isTablet ? 16 : 12,
                 fontWeight: FontWeight.w700,
                 color: session.machineRegistered
                     ? AppThemeData.primaryLight
@@ -2544,20 +2698,23 @@ class _HomeScreenState extends State<HomeScreen>
           const Spacer(),
           if (session.sessionArticle != null) ...[
             _topPill(session.sessionArticle!.name, AppThemeData.primary,
-                AppThemeData.primaryLight),
-            const SizedBox(width: 6),
+                AppThemeData.primaryLight, d),
+            SizedBox(width: d.isTablet ? 10 : 6),
           ],
           if (session.sessionOperation != null) ...[
             _topPill(session.sessionOperation!.displayName, AppThemeData.accent,
-                AppThemeData.accent),
-            const SizedBox(width: 6),
+                AppThemeData.accent, d),
+            SizedBox(width: d.isTablet ? 10 : 6),
             if (targetPerPiece > 0) ...[
-              Icon(Icons.timer_rounded, color: _dim, size: 13),
-              const SizedBox(width: 3),
+              Icon(Icons.timer_rounded,
+                  color: _dim, size: d.isTablet ? 18 : 13),
+              SizedBox(width: d.isTablet ? 6 : 3),
               Text(
                 '${targetPerPiece.toStringAsFixed(0)}s/p',
-                style: const TextStyle(
-                    fontSize: 12, fontWeight: FontWeight.w800, color: _kGreen),
+                style: TextStyle(
+                    fontSize: d.isTablet ? 16 : 12,
+                    fontWeight: FontWeight.w800,
+                    color: _kGreen),
               ),
             ],
           ],
@@ -2568,12 +2725,12 @@ class _HomeScreenState extends State<HomeScreen>
         // ── Right: totals ─────────────────────────────────────────────
         if (session.hasActivePacket) ...[
           _infoChip(Icons.inventory_2_rounded, '${session.grandTotalQty}',
-              'PCS', _kBlue),
-          const SizedBox(width: 6),
+              'PCS', _kBlue, d),
+          SizedBox(width: d.isTablet ? 10 : 6),
           if (!isNarrow) ...[
             _infoChip(Icons.layers_rounded, '${session.packetEntries.length}',
-                'PAQ', AppThemeData.primaryLight),
-            const SizedBox(width: 8),
+                'PAQ', AppThemeData.primaryLight, d),
+            SizedBox(width: d.isTablet ? 12 : 8),
           ],
         ],
 
@@ -2582,18 +2739,21 @@ class _HomeScreenState extends State<HomeScreen>
           GestureDetector(
             onTap: _copyDeviceId,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              padding: EdgeInsets.symmetric(
+                  horizontal: d.isTablet ? 10 : 7,
+                  vertical: d.isTablet ? 6 : 3),
               decoration: BoxDecoration(
                 color: _kRed.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: BorderRadius.circular(d.isTablet ? 10 : 6),
                 border: Border.all(color: _kRed.withOpacity(0.4)),
               ),
-              child: const Row(children: [
-                Icon(Icons.warning_amber_rounded, color: _kRed, size: 12),
-                SizedBox(width: 3),
+              child: Row(children: [
+                Icon(Icons.warning_amber_rounded,
+                    color: _kRed, size: d.isTablet ? 18 : 12),
+                SizedBox(width: d.isTablet ? 6 : 3),
                 Text('ID',
                     style: TextStyle(
-                        fontSize: 10,
+                        fontSize: d.isTablet ? 13 : 10,
                         fontWeight: FontWeight.w800,
                         color: _kRed)),
               ]),
@@ -2601,17 +2761,19 @@ class _HomeScreenState extends State<HomeScreen>
           ),
 
         if (session.currentEmployee != null) ...[
-          const SizedBox(width: 6),
+          SizedBox(width: d.isTablet ? 10 : 6),
           GestureDetector(
             onTap: () async {
               await _openHistoryForEmployee(session.currentEmployee!);
               _reclaimFocus();
             },
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              padding: EdgeInsets.symmetric(
+                  horizontal: d.isTablet ? 12 : 8,
+                  vertical: d.isTablet ? 8 : 5),
               decoration: BoxDecoration(
                 color: _kGold.withOpacity(0.1),
-                borderRadius: BorderRadius.circular(7),
+                borderRadius: BorderRadius.circular(d.isTablet ? 10 : 7),
                 border: Border.all(color: _kGold.withOpacity(0.28)),
               ),
               child: Row(
@@ -2623,11 +2785,11 @@ class _HomeScreenState extends State<HomeScreen>
                     size: 15,
                   ),
                   if (!isNarrow) ...[
-                    const SizedBox(width: 5),
-                    const Text(
+                    SizedBox(width: d.isTablet ? 8 : 5),
+                    Text(
                       'HISTORIQUE',
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: d.isTablet ? 13 : 10,
                         fontWeight: FontWeight.w900,
                         color: _kGold,
                         letterSpacing: 1,
@@ -2640,25 +2802,25 @@ class _HomeScreenState extends State<HomeScreen>
           ),
         ],
 
-        const SizedBox(width: 6),
+        SizedBox(width: d.isTablet ? 10 : 6),
         // ── Admin button ──────────────────────────────────────────────
         GestureDetector(
           onTap: _openAdminPage,
           child: Container(
-            padding: const EdgeInsets.all(5),
+            padding: EdgeInsets.all(d.isTablet ? 10 : 5),
             decoration: BoxDecoration(
               color: _kBlue.withOpacity(0.08),
-              borderRadius: BorderRadius.circular(7),
+              borderRadius: BorderRadius.circular(d.isTablet ? 10 : 7),
               border: Border.all(color: _kBlue.withOpacity(0.25)),
             ),
-            child: const Icon(
+            child: Icon(
               Icons.admin_panel_settings_rounded,
               color: _kBlue,
-              size: 16,
+              size: d.isTablet ? 22 : 16,
             ),
           ),
         ),
-        const SizedBox(width: 6),
+        SizedBox(width: d.isTablet ? 10 : 6),
         GestureDetector(
           onTap: () {
             widget.onToggleTheme();
@@ -2667,46 +2829,50 @@ class _HomeScreenState extends State<HomeScreen>
           child: Icon(
             _theme.isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
             color: _dim,
-            size: 18,
+            size: d.isTablet ? 24 : 18,
           ),
         ),
       ]),
     );
   }
 
-  Widget _topPill(String text, Color bg, Color fg) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+  Widget _topPill(String text, Color bg, Color fg, _Dims d) => Container(
+        padding: EdgeInsets.symmetric(
+            horizontal: d.isTablet ? 14 : 10, vertical: d.isTablet ? 7 : 4),
         decoration: BoxDecoration(
           color: bg.withOpacity(0.12),
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: BorderRadius.circular(d.isTablet ? 10 : 6),
           border: Border.all(color: bg.withOpacity(0.3)),
         ),
         child: Text(text,
             style: TextStyle(
-                fontSize: 12, fontWeight: FontWeight.w700, color: fg)),
+                fontSize: d.isTablet ? 15 : 12,
+                fontWeight: FontWeight.w700,
+                color: fg)),
       );
 
-  Widget _infoChip(IconData icon, String val, String label, Color c) =>
+  Widget _infoChip(IconData icon, String val, String label, Color c, _Dims d) =>
       Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        padding: EdgeInsets.symmetric(
+            horizontal: d.isTablet ? 14 : 10, vertical: d.isTablet ? 7 : 4),
         decoration: BoxDecoration(
           color: c.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(d.isTablet ? 12 : 8),
           border: Border.all(color: c.withOpacity(0.3)),
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, color: c, size: 14),
-          const SizedBox(width: 5),
+          Icon(icon, color: c, size: d.isTablet ? 20 : 14),
+          SizedBox(width: d.isTablet ? 8 : 5),
           Text(val,
               style: TextStyle(
-                  fontSize: 15,
+                  fontSize: d.isTablet ? 20 : 15,
                   fontWeight: FontWeight.w800,
                   color: c,
                   fontFamily: 'monospace')),
-          const SizedBox(width: 3),
+          SizedBox(width: d.isTablet ? 5 : 3),
           Text(label,
               style: TextStyle(
-                  fontSize: 9,
+                  fontSize: d.isTablet ? 11 : 9,
                   fontWeight: FontWeight.w700,
                   color: c.withOpacity(0.7),
                   letterSpacing: 0.5)),
@@ -2732,22 +2898,24 @@ class _HomeScreenState extends State<HomeScreen>
           d.progressPadV + 6, d.progressPadH, d.progressPadV, d.progressPadV),
       padding: EdgeInsets.fromLTRB(
           d.progressPadH, d.progressPadH, d.progressPadH, d.progressPadV),
-      decoration: BoxDecoration(
-        color: _surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: _border),
+      decoration: _panelDecoration(
+        d,
+        accent: session.isPaused
+            ? (session.isStop ? _kRed : _kOrange)
+            : AppThemeData.primary,
+        elevated: true,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // ── Header row — uses Wrap so tags never overflow ─────────────
           _buildProgressHeader(session, activeQty, targetSec, justSalSec, d),
-          const SizedBox(height: 8),
+          SizedBox(height: d.isTablet ? 14 : 8),
 
           // ── Progress bar — takes all available height ─────────────────
           Expanded(child: _buildProgressBar(session, targetSec, justSalSec)),
 
-          const SizedBox(height: 6),
+          SizedBox(height: d.isTablet ? 10 : 6),
 
           // ── Status row ───────────────────────────────────────────────
           _buildStatusRow(session, d),
@@ -2843,9 +3011,15 @@ class _HomeScreenState extends State<HomeScreen>
       padding: EdgeInsets.symmetric(
           horizontal: d.isTablet ? 12 : 8, vertical: d.isTablet ? 5 : 4),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.12),
-        borderRadius: BorderRadius.circular(20),
+        color: color.withOpacity(0.14),
+        borderRadius: BorderRadius.circular(d.isTablet ? 22 : 20),
         border: Border.all(color: color.withOpacity(0.4)),
+        boxShadow: [
+          BoxShadow(
+            color: color.withOpacity(0.14),
+            blurRadius: d.isTablet ? 14 : 8,
+          ),
+        ],
       ),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Text(emoji, style: TextStyle(fontSize: d.isTablet ? 18 : 14)),
@@ -2880,7 +3054,10 @@ class _HomeScreenState extends State<HomeScreen>
       final w = box.maxWidth;
       final h = box.maxHeight;
       // Clamp timer font — never smaller than 28 or larger than 90
-      final timerFont = (h * 0.44).clamp(28.0, 90.0);
+      final timerFont = (h *
+              (MediaQuery.of(context).size.shortestSide >= 600 ? 0.48 : 0.44))
+          .clamp(28.0,
+              MediaQuery.of(context).size.shortestSide >= 600 ? 124.0 : 90.0);
 
       return AnimatedBuilder(
         animation: _clock, // redraws every second
@@ -3025,6 +3202,33 @@ class _HomeScreenState extends State<HomeScreen>
                           ),
                         ),
                         const SizedBox(height: 4),
+                        if ((session.activePauseReason ?? '').trim().isNotEmpty)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: (session.isStop ? _kRed : _kOrange)
+                                  .withOpacity(0.14),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: (session.isStop ? _kRed : _kOrange)
+                                    .withOpacity(0.35),
+                              ),
+                            ),
+                            child: Text(
+                              session.isStop
+                                  ? 'EN STOP · ${session.activePauseReason}'
+                                  : 'EN PAUSE · ${session.activePauseReason}',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: (timerFont * 0.16).clamp(11.0, 18.0),
+                                fontWeight: FontWeight.w800,
+                                color: session.isStop ? _kRed : _kOrange,
+                                letterSpacing: 0.8,
+                              ),
+                            ),
+                          ),
                       ],
                       Text(
                         session.elapsedLabel,
@@ -3123,7 +3327,7 @@ class _HomeScreenState extends State<HomeScreen>
           session.statusMessage,
           style: TextStyle(
               fontSize: d.statusFontSz,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w700,
               color: isErr ? _kRed : _dim),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
@@ -3151,7 +3355,8 @@ class _HomeScreenState extends State<HomeScreen>
       child: Row(children: [
         // PAUSE button
         Padding(
-          padding: const EdgeInsets.fromLTRB(10, 5, 4, 5),
+          padding: EdgeInsets.fromLTRB(d.isTablet ? 18 : 10,
+              d.isTablet ? 12 : 5, 4, d.isTablet ? 12 : 5),
           child: _BigButton(
             label:
                 (session.isPaused && !session.isStop) ? 'REPRENDRE' : 'PAUSE',
@@ -3170,7 +3375,8 @@ class _HomeScreenState extends State<HomeScreen>
 
         // STOP button
         Padding(
-          padding: const EdgeInsets.fromLTRB(0, 5, 4, 5),
+          padding: EdgeInsets.fromLTRB(
+              0, d.isTablet ? 12 : 5, 4, d.isTablet ? 12 : 5),
           child: _BigButton(
             label: session.isStop ? 'REPRENDRE' : 'STOP',
             icon:
@@ -3188,13 +3394,11 @@ class _HomeScreenState extends State<HomeScreen>
         // Completed batch timeline
         Expanded(
           child: Container(
-            margin: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
-            padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
-            decoration: BoxDecoration(
-              color: _surface,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: _border),
-            ),
+            margin: EdgeInsets.symmetric(
+                vertical: d.isTablet ? 12 : 5, horizontal: 4),
+            padding: EdgeInsets.symmetric(
+                vertical: d.isTablet ? 10 : 5, horizontal: d.isTablet ? 10 : 4),
+            decoration: _panelDecoration(d, accent: _kBlue),
             child: _completedBatches.isEmpty
                 ? Center(
                     child: Text('Aucun paquet terminé',
@@ -3212,7 +3416,8 @@ class _HomeScreenState extends State<HomeScreen>
 
         // FIN SESSION button
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 5, 10, 5),
+          padding: EdgeInsets.fromLTRB(4, d.isTablet ? 12 : 5,
+              d.isTablet ? 18 : 10, d.isTablet ? 12 : 5),
           child: _BigButton(
             label: session.isEndingSession ? 'FIN...' : 'FIN\nSESSION',
             icon: Icons.stop_circle_rounded,
@@ -3234,21 +3439,18 @@ class _HomeScreenState extends State<HomeScreen>
   Widget _buildEarningsBar(SessionProvider session, _Dims d) {
     return Container(
       width: d.earningsBarW,
-      margin: const EdgeInsets.fromLTRB(0, 10, 10, 6),
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: _surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: _border),
-      ),
+      margin: EdgeInsets.fromLTRB(
+          0, d.isTablet ? 18 : 10, d.isTablet ? 14 : 10, d.isTablet ? 10 : 6),
+      padding: EdgeInsets.all(d.isTablet ? 12 : 8),
+      decoration: _panelDecoration(d, accent: _kGold, elevated: true),
       child: Column(children: [
         Text('GAINS',
             style: TextStyle(
-                fontSize: 10,
+                fontSize: d.isTablet ? 13 : 10,
                 fontWeight: FontWeight.w900,
                 color: _dim,
                 letterSpacing: 2)),
-        const SizedBox(height: 4),
+        SizedBox(height: d.isTablet ? 8 : 4),
 
         // DA counter — animated via _earningsAnim
         AnimatedBuilder(
@@ -3266,7 +3468,7 @@ class _HomeScreenState extends State<HomeScreen>
             return Text(
               '${disp.toStringAsFixed(0)} DA',
               style: TextStyle(
-                  fontSize: 15,
+                  fontSize: d.isTablet ? 20 : 15,
                   fontWeight: FontWeight.w900,
                   fontFamily: 'monospace',
                   color: c),
@@ -3274,7 +3476,7 @@ class _HomeScreenState extends State<HomeScreen>
           },
         ),
 
-        const SizedBox(height: 8),
+        SizedBox(height: d.isTablet ? 14 : 8),
 
         // Vertical fill bar
         Expanded(
@@ -3344,8 +3546,8 @@ class _HomeScreenState extends State<HomeScreen>
                     left: 3,
                     bottom: (barH * realFrac + 3).clamp(0.0, barH - 12),
                     child: Text('${_realSalaryDA.round()}',
-                        style: const TextStyle(
-                            fontSize: 8,
+                        style: TextStyle(
+                            fontSize: d.isTablet ? 10 : 8,
                             color: _kBlue,
                             fontWeight: FontWeight.w800)),
                   ),
@@ -3361,8 +3563,8 @@ class _HomeScreenState extends State<HomeScreen>
                     left: 3,
                     bottom: (barH * targFrac + 3).clamp(0.0, barH - 12),
                     child: Text('${_targetDayDA.round()}',
-                        style: const TextStyle(
-                            fontSize: 8,
+                        style: TextStyle(
+                            fontSize: d.isTablet ? 10 : 8,
                             color: _kGold,
                             fontWeight: FontWeight.w800)),
                   ),
@@ -3372,9 +3574,9 @@ class _HomeScreenState extends State<HomeScreen>
           }),
         ),
 
-        const SizedBox(height: 6),
+        SizedBox(height: d.isTablet ? 10 : 6),
         Text('/ ${_targetDayDA.round()} DA',
-            style: TextStyle(fontSize: 9, color: _dim)),
+            style: TextStyle(fontSize: d.isTablet ? 12 : 9, color: _dim)),
       ]),
     );
   }
@@ -3383,15 +3585,25 @@ class _HomeScreenState extends State<HomeScreen>
   //  CAMERA STRIP
   // ════════════════════════════════════════════════════════════════════════
   Widget _buildCameraStrip(SessionProvider session) {
-    final isLandscape =
-        MediaQuery.of(context).orientation == Orientation.landscape;
-    final frameWidth = isLandscape ? 360.0 : 300.0;
-    final frameHeight = isLandscape ? 96.0 : 108.0;
+    final mq = MediaQuery.of(context);
+    final isLandscape = mq.orientation == Orientation.landscape;
+    final isTablet = mq.size.shortestSide >= 600;
+    final frameWidth = isTablet ? 520.0 : (isLandscape ? 360.0 : 300.0);
+    final frameHeight = isTablet ? 148.0 : (isLandscape ? 96.0 : 108.0);
 
     return Container(
       decoration: BoxDecoration(
-        color: Colors.black,
-        border: Border(top: BorderSide(color: _border)),
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color(0xFF06080C),
+            Color(0xFF10151C),
+          ],
+        ),
+        border: Border(
+          top: BorderSide(color: AppThemeData.primary.withOpacity(0.18)),
+        ),
       ),
       child: Stack(fit: StackFit.expand, children: [
         // Live camera
@@ -3442,41 +3654,49 @@ class _HomeScreenState extends State<HomeScreen>
           ),
         ),
 
+        Positioned.fill(
+          child: IgnorePointer(
+            child: CustomPaint(
+              painter: _IndustrialGridPainter(),
+            ),
+          ),
+        ),
+
         // SCANNER ACTIF badge
         Positioned(
-          top: 8,
+          top: isTablet ? 12 : 8,
           left: 0,
           right: 0,
           child: Center(
             child: AnimatedBuilder(
               animation: _pulseAnim,
               builder: (_, __) => Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                padding: EdgeInsets.symmetric(
+                    horizontal: isTablet ? 18 : 12, vertical: isTablet ? 7 : 4),
                 decoration: BoxDecoration(
                   color: Colors.black.withOpacity(0.65),
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(isTablet ? 24 : 20),
                   border: Border.all(
                       color: AppThemeData.accent
                           .withOpacity(0.3 + _pulseAnim.value * 0.4)),
                 ),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
                   Container(
-                    width: 6,
-                    height: 6,
+                    width: isTablet ? 9 : 6,
+                    height: isTablet ? 9 : 6,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: AppThemeData.accent
                           .withOpacity(0.5 + _pulseAnim.value * 0.5),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  const Text('SCANNER ACTIF',
+                  SizedBox(width: isTablet ? 10 : 6),
+                  Text('SCANNER ACTIF',
                       style: TextStyle(
                           color: AppThemeData.accent,
-                          fontSize: 10,
+                          fontSize: isTablet ? 13 : 10,
                           fontWeight: FontWeight.w900,
-                          letterSpacing: 2)),
+                          letterSpacing: isTablet ? 2.8 : 2)),
                 ]),
               ),
             ),
@@ -3485,12 +3705,12 @@ class _HomeScreenState extends State<HomeScreen>
 
         // Switch camera
         Positioned(
-          bottom: 8,
-          right: 12,
+          bottom: isTablet ? 12 : 8,
+          right: isTablet ? 18 : 12,
           child: GestureDetector(
             onTap: () => _cameraCtrl.switchCamera(),
             child: Container(
-              padding: const EdgeInsets.all(8),
+              padding: EdgeInsets.all(isTablet ? 12 : 8),
               decoration: BoxDecoration(
                 gradient: const LinearGradient(
                     colors: [AppThemeData.primary, AppThemeData.primaryLight]),
@@ -3501,36 +3721,34 @@ class _HomeScreenState extends State<HomeScreen>
                       blurRadius: 8)
                 ],
               ),
-              child: const Icon(Icons.cameraswitch_rounded,
-                  color: Colors.white, size: 16),
+              child: Icon(Icons.cameraswitch_rounded,
+                  color: Colors.white, size: isTablet ? 22 : 16),
             ),
           ),
         ),
 
         // Restart camera
         Positioned(
-          bottom: 8,
-          left: 12,
+          bottom: isTablet ? 12 : 8,
+          left: isTablet ? 18 : 12,
           child: GestureDetector(
-            onTap: () async {
-              await _cameraCtrl.stop();
-              await Future.delayed(const Duration(milliseconds: 300));
-              await _cameraCtrl.start();
-            },
+            onTap: _restartCameraSafely,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: EdgeInsets.symmetric(
+                  horizontal: isTablet ? 14 : 10, vertical: isTablet ? 9 : 6),
               decoration: BoxDecoration(
                 color: Colors.black.withOpacity(0.6),
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(isTablet ? 24 : 20),
                 border: Border.all(color: Colors.white24),
               ),
-              child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                Icon(Icons.refresh_rounded, color: Colors.white, size: 14),
-                SizedBox(width: 4),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.refresh_rounded,
+                    color: Colors.white, size: isTablet ? 18 : 14),
+                SizedBox(width: isTablet ? 8 : 4),
                 Text('Relancer',
                     style: TextStyle(
                         color: Colors.white,
-                        fontSize: 10,
+                        fontSize: isTablet ? 13 : 10,
                         fontWeight: FontWeight.w600)),
               ]),
             ),
@@ -3551,14 +3769,15 @@ class _HomeScreenState extends State<HomeScreen>
           Positioned.fill(
             child: Container(
               color: Colors.black.withOpacity(0.5),
-              child: const Center(
+              child: Center(
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.badge_rounded, color: _kDim, size: 28),
-                  SizedBox(height: 6),
+                  Icon(Icons.badge_rounded,
+                      color: _kDim, size: isTablet ? 40 : 28),
+                  SizedBox(height: isTablet ? 10 : 6),
                   Text('Scannez votre badge pour commencer',
                       style: TextStyle(
                           color: _kDim,
-                          fontSize: 13,
+                          fontSize: isTablet ? 18 : 13,
                           fontWeight: FontWeight.w600)),
                 ]),
               ),
@@ -3595,6 +3814,36 @@ class _HomeScreenState extends State<HomeScreen>
           child: Container(width: th, height: s, color: c)),
     ];
   }
+
+  BoxDecoration _panelDecoration(
+    _Dims d, {
+    Color? accent,
+    bool elevated = false,
+  }) {
+    final accentColor = accent ?? AppThemeData.primary;
+    return BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          _surface.withOpacity(0.98),
+          _card.withOpacity(0.96),
+        ],
+      ),
+      borderRadius: BorderRadius.circular(d.sectionRadius),
+      border: Border.all(
+        color: Color.lerp(_border, accentColor, 0.18) ?? _border,
+        width: d.panelStroke,
+      ),
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withOpacity(elevated ? 0.16 : 0.08),
+          blurRadius: elevated ? 22 : 10,
+          offset: const Offset(0, 8),
+        ),
+      ],
+    );
+  }
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -3604,8 +3853,10 @@ class _HomeScreenState extends State<HomeScreen>
 class _VDivider extends StatelessWidget {
   const _VDivider();
   @override
-  Widget build(BuildContext context) =>
-      Container(width: 1, height: 18, color: AppTheme.of(context).border);
+  Widget build(BuildContext context) => Container(
+      width: 1,
+      height: MediaQuery.of(context).size.shortestSide >= 600 ? 28 : 18,
+      color: AppTheme.of(context).border);
 }
 
 class _Tag extends StatelessWidget {
@@ -3619,7 +3870,8 @@ class _Tag extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
         decoration: BoxDecoration(
           color: color.withOpacity(0.12),
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: BorderRadius.circular(
+              MediaQuery.of(context).size.shortestSide >= 600 ? 10 : 6),
           border: Border.all(color: color.withOpacity(0.3)),
         ),
         child: Text(text,
@@ -3638,20 +3890,24 @@ class _SegLabel extends StatelessWidget {
   const _SegLabel(this.name, this.color, this.range);
 
   @override
-  Widget build(BuildContext context) => Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(name,
-              style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w900,
-                  color: color.withOpacity(0.7),
-                  letterSpacing: 1)),
-          const SizedBox(height: 2),
-          Text(range,
-              style: TextStyle(fontSize: 9, color: color.withOpacity(0.5))),
-        ],
-      );
+  Widget build(BuildContext context) {
+    final isTablet = MediaQuery.of(context).size.shortestSide >= 600;
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Text(name,
+            style: TextStyle(
+                fontSize: isTablet ? 13 : 11,
+                fontWeight: FontWeight.w900,
+                color: color.withOpacity(0.7),
+                letterSpacing: 1)),
+        const SizedBox(height: 2),
+        Text(range,
+            style: TextStyle(
+                fontSize: isTablet ? 11 : 9, color: color.withOpacity(0.5))),
+      ],
+    );
+  }
 }
 
 class _BigButton extends StatelessWidget {
@@ -3677,6 +3933,7 @@ class _BigButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isTablet = MediaQuery.of(context).size.shortestSide >= 600;
     return GestureDetector(
       onTap: onTap,
       child: AnimatedOpacity(
@@ -3686,30 +3943,45 @@ class _BigButton extends StatelessWidget {
           width: width,
           height: double.infinity,
           decoration: BoxDecoration(
-            color: color.withOpacity(0.12),
-            borderRadius: BorderRadius.circular(10),
-            border:
-                Border.all(color: color.withOpacity(onTap != null ? 0.6 : 0.2)),
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                color.withOpacity(onTap != null ? 0.22 : 0.08),
+                color.withOpacity(onTap != null ? 0.10 : 0.04),
+              ],
+            ),
+            borderRadius: BorderRadius.circular(isTablet ? 18 : 10),
+            border: Border.all(
+                color: color.withOpacity(onTap != null ? 0.75 : 0.2),
+                width: isTablet ? 1.8 : 1),
             boxShadow: onTap != null
-                ? [BoxShadow(color: color.withOpacity(0.2), blurRadius: 10)]
+                ? [
+                    BoxShadow(
+                      color: color.withOpacity(0.18),
+                      blurRadius: isTablet ? 18 : 10,
+                      offset: const Offset(0, 8),
+                    )
+                  ]
                 : [],
           ),
           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
             loading
                 ? SizedBox(
-                    width: 18,
-                    height: 18,
+                    width: isTablet ? 28 : 18,
+                    height: isTablet ? 28 : 18,
                     child:
                         CircularProgressIndicator(strokeWidth: 2, color: color))
                 : Icon(icon, color: color, size: iconSize),
-            const SizedBox(height: 5),
+            SizedBox(height: isTablet ? 10 : 5),
             Text(label,
                 textAlign: TextAlign.center,
                 style: TextStyle(
                     fontSize: fontSize,
                     fontWeight: FontWeight.w900,
                     color: color,
-                    letterSpacing: 0.8)),
+                    letterSpacing: isTablet ? 1.2 : 0.8,
+                    height: 1.15)),
           ]),
         ),
       ),
@@ -3729,11 +4001,11 @@ class _BatchCard extends StatelessWidget {
     final cardW = dims.isTablet ? 112.0 : (dims.isLandscape ? 96.0 : 88.0);
     return Container(
       width: cardW,
-      margin: const EdgeInsets.symmetric(horizontal: 3),
-      padding: const EdgeInsets.all(6),
+      margin: EdgeInsets.symmetric(horizontal: dims.isTablet ? 5 : 3),
+      padding: EdgeInsets.all(dims.isTablet ? 10 : 6),
       decoration: BoxDecoration(
         color: c.withOpacity(0.08),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(dims.isTablet ? 14 : 8),
         border: Border.all(color: c.withOpacity(0.35)),
       ),
       child: Column(
@@ -3772,6 +4044,26 @@ class _BatchCard extends StatelessWidget {
       ),
     );
   }
+}
+
+class _IndustrialGridPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.white.withOpacity(0.03)
+      ..strokeWidth = 1;
+    const step = 28.0;
+
+    for (double x = 0; x <= size.width; x += step) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (double y = 0; y <= size.height; y += step) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 class _EndSessionDialog extends StatelessWidget {
